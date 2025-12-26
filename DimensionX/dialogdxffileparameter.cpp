@@ -71,6 +71,9 @@ DialogDxfFileParameter::DialogDxfFileParameter(int _idx,QWidget *parent)
         tr(" Over:") + QString::number(Machine::Ins()->isOver[idx]);
         ui->label_Result->setText(data);
 
+        // 实时刷新补偿X和补偿Y的显示（配方切换时会自动更新）
+        refreshOffsetDisplay();
+
     });
     timer.setInterval(20);
     timer.start();
@@ -82,6 +85,20 @@ DialogDxfFileParameter::~DialogDxfFileParameter()
     delete ui;
 }
 
+/**
+ * @brief 刷新补偿X和补偿Y的显示
+ * 
+ * 该方法从配置中读取最新的补偿值并更新UI显示
+ * 用于配方切换时自动更新补偿值，确保显示与当前配方一致
+ */
+void DialogDxfFileParameter::refreshOffsetDisplay()
+{
+    QString content = tr("补偿X OffsetX:") + GetPrjS(KEY_ALIGN_AXIS_X(idx));
+    ui->label_OffsetX->setText(content);
+    content = tr("补偿Y OffsetY:") + GetPrjS(KEY_ALIGN_AXIS_Y(idx));
+    ui->label_OffsetY->setText(content);
+}
+
 void DialogDxfFileParameter::on_pushButton_SaveOffset_clicked()
 {
         auto CurX = Machine::Ins()->CurrentX.at(idx);
@@ -89,10 +106,10 @@ void DialogDxfFileParameter::on_pushButton_SaveOffset_clicked()
         SetPrjS(KEY_ALIGN_AXIS_X(idx), QString::number(CurX));
         SetPrjS(KEY_ALIGN_AXIS_Y(idx), QString::number(CurY));
         MSerials::SaveSettingData();
-        QString content = tr("补偿X OffsetX:") + GetPrjS(KEY_ALIGN_AXIS_X(idx));
-        ui->label_OffsetX->setText(content);
-        content = tr("补偿Y OffsetY:") + GetPrjS(KEY_ALIGN_AXIS_Y(idx));
-        ui->label_OffsetY->setText(content);
+        
+        // 保存后立即刷新显示
+        refreshOffsetDisplay();
+        
         SAVE_ALL_CONFIG();
         if(nullptr != cb_updatePath){
             cb_updatePath(idx);

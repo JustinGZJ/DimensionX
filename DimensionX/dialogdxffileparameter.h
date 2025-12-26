@@ -22,6 +22,8 @@ public:
     std::function<void(int)> cb_updatePath = nullptr;
     bool hasChangedStartFrom = false;
 
+    // 刷新补偿X和补偿Y的显示（用于配方切换时更新）
+    void refreshOffsetDisplay();
 
 private slots:
     void on_pushButton_SaveOffset_clicked();
