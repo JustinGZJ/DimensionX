@@ -1,0 +1,52 @@
+# Qt 项目文件
+*.pro.user
+*.pro.user.*
+*.autosave
+
+# 编译输出
+build/
+build-*/
+debug/
+release/
+*.o
+*.obj
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+
+# Qt 生成文件
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+ui_*.h
+Makefile*
+*.qm
+
+# IDE 配置
+.vscode/
+.vs/
+*.suo
+*.user
+*.ncb
+*.sdf
+*.opensdf
+*.vcxproj.user
+
+# 临时文件
+*.tmp
+*.temp
+*.log
+*.bak
+*~
+
+# 压缩包
+*.zip
+*.rar
+*.7z
+
+# 其他
+.DS_Store
+Thumbs.db

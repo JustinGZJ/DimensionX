@@ -1,0 +1,12 @@
+#ifndef SERIALPORTEX_GLOBAL_H
+#define SERIALPORTEX_GLOBAL_H
+
+#include <QtCore/qglobal.h>
+
+#if defined(SERIALPORTEX_LIBRARY)
+#define SERIALPORTEX_EXPORT Q_DECL_EXPORT
+#else
+#define SERIALPORTEX_EXPORT Q_DECL_IMPORT
+#endif
+
+#endif // SERIALPORTEX_GLOBAL_H

@@ -1,0 +1,12 @@
+#ifndef DIMENSIONPLC_GLOBAL_H
+#define DIMENSIONPLC_GLOBAL_H
+
+#include <QtCore/qglobal.h>
+
+#if defined(DIMENSIONPLC_LIBRARY)
+#define DIMENSIONPLC_EXPORT Q_DECL_EXPORT
+#else
+#define DIMENSIONPLC_EXPORT Q_DECL_IMPORT
+#endif
+
+#endif // DIMENSIONPLC_GLOBAL_H
