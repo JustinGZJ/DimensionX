@@ -47,9 +47,9 @@ DialogDxfFileParameter::DialogDxfFileParameter(int _idx,QWidget *parent)
         }
     });
 
-    QString content = tr("补偿X OffsetX:") + GetPrjS(KEY_ALIGN_AXIS_X(idx));
+    QString content = tr("补偿X OffsetX:") + GetSettingS(KEY_ALIGN_AXIS_X(idx));
     ui->label_OffsetX->setText(content);
-    content = tr("补偿Y OffsetY:") + GetPrjS(KEY_ALIGN_AXIS_Y(idx));
+    content = tr("补偿Y OffsetY:") + GetSettingS(KEY_ALIGN_AXIS_Y(idx));
     ui->label_OffsetY->setText(content);
 
     setWindowTitle(tr("设置通道 set channel ") + QString::number(1+idx));
@@ -93,9 +93,9 @@ DialogDxfFileParameter::~DialogDxfFileParameter()
  */
 void DialogDxfFileParameter::refreshOffsetDisplay()
 {
-    QString content = tr("补偿X OffsetX:") + GetPrjS(KEY_ALIGN_AXIS_X(idx));
+    QString content = tr("补偿X OffsetX:") + GetSettingS(KEY_ALIGN_AXIS_X(idx));
     ui->label_OffsetX->setText(content);
-    content = tr("补偿Y OffsetY:") + GetPrjS(KEY_ALIGN_AXIS_Y(idx));
+    content = tr("补偿Y OffsetY:") + GetSettingS(KEY_ALIGN_AXIS_Y(idx));
     ui->label_OffsetY->setText(content);
 }
 
@@ -103,8 +103,8 @@ void DialogDxfFileParameter::on_pushButton_SaveOffset_clicked()
 {
         auto CurX = Machine::Ins()->CurrentX.at(idx);
         auto CurY = Machine::Ins()->CurrentY.at(idx);
-        SetPrjS(KEY_ALIGN_AXIS_X(idx), QString::number(CurX));
-        SetPrjS(KEY_ALIGN_AXIS_Y(idx), QString::number(CurY));
+        SetSettingS(KEY_ALIGN_AXIS_X(idx), QString::number(CurX));
+        SetSettingS(KEY_ALIGN_AXIS_Y(idx), QString::number(CurY));
         MSerials::SaveSettingData();
         
         // 保存后立即刷新显示

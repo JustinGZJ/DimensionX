@@ -432,8 +432,8 @@ void FormDxfFile::updatePath(int mapIdx)
         }
 
         //为更新映射色温而进行
-        float compensateX = GetPrjD(KEY_ALIGN_AXIS_X(mapIdx));
-        float compensateY = GetPrjD(KEY_ALIGN_AXIS_Y(mapIdx));
+        float compensateX = GetSettingD(KEY_ALIGN_AXIS_X(mapIdx));
+        float compensateY = GetSettingD(KEY_ALIGN_AXIS_Y(mapIdx));
         for(auto & p : canvasViews.at(mapIdx)->SortedItem)    {
             //算法重新计算就可以了
             float _x = (float)p->data(USERINFO_POINTX).toDouble() + compensateX;
@@ -445,8 +445,6 @@ void FormDxfFile::updatePath(int mapIdx)
             p->setData(USERINFO_POINTYOFFSET,QString::number(y));
 
         }
-
-
         updateMapTable(mapIdx, true);
 
     }catch(std::exception & e){
