@@ -47,6 +47,7 @@ page 3 show statics
 
 */
 
+// 图片保存模式：0=不保存，1=仅保存NG，2=保存所有
 int isSaveImage = 0;
 ThreadSaveImage saveImage;
 
@@ -278,14 +279,15 @@ MainWindow::MainWindow(QWidget *parent)
                                                     WrapMat::CameraResults().at(CamIdx) |= WrapMat::RESULT::NG;
                                                     result =WrapMat::RESULT::NG;
                                             }
-                                    }
+                    }
                             }
                     }
 
                     if(HAS_MASK(wMat.Result, WrapMat::RESULT::NG)){
                         result =WrapMat::RESULT::NG;
                         WrapMat::CameraResults().at(CamIdx) |= WrapMat::RESULT::NG;
-                        if(isSaveImage){
+                        // 模式1(仅NG)或模式2(所有)都保存NG图片
+                        if(isSaveImage >= 1){
                             saveImage.addMat(wMat);
                         }
                     }
@@ -311,6 +313,12 @@ MainWindow::MainWindow(QWidget *parent)
                                 WrapMat::CameraResults().at(CamIdx) |= WrapMat::RESULT::NG;
                                 result =WrapMat::RESULT::NG;
                             }
+                        }
+                    }
+                    else if(HAS_MASK(wMat.Result, WrapMat::RESULT::OK)){
+                        // 仅模式2(保存所有)时保存OK图片
+                        if(isSaveImage == 2){
+                            saveImage.addMat(wMat);
                         }
                     }
                     dxflayout->formDxfFile->setItemResult(wMat.SnapIndex,result,wMat.CameraIndex, wMat.ResultStr);

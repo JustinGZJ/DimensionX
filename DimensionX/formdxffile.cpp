@@ -347,6 +347,127 @@ QImage MatToQImage(const cv::Mat &inMat)
     return QImage();
 }
 
+static QColor colorFromInfo(const std::string &colorStr)
+{
+    if(colorStr == "green"){
+        return QColor(0, 255, 0);
+    }
+    if(colorStr == "blue"){
+        return QColor(0, 120, 255);
+    }
+    if(colorStr == "cyan"){
+        return QColor(0, 220, 220);
+    }
+    return QColor(255, 0, 0);
+}
+
+static QString displayResultName(int result)
+{
+    if(HAS_MASK(result, WrapMat::RESULT::NG)){
+        return "NG";
+    }
+    if(HAS_MASK(result, WrapMat::RESULT::RECHECK)){
+        return "RECHECK";
+    }
+    if(HAS_MASK(result, WrapMat::RESULT::OK)){
+        return "OK";
+    }
+    return "UNCHECK";
+}
+
+static QRect normalizedRect(const cv::Rect &rect, const QSize &imageSize)
+{
+    QRect qrect(rect.x, rect.y, rect.width, rect.height);
+    return qrect.intersected(QRect(QPoint(0, 0), imageSize));
+}
+
+static void drawTextWithBack(QPainter &painter, const QPoint &point, const QString &text, const QColor &color)
+{
+    QFontMetrics fm(painter.font());
+    QRect textRect = fm.boundingRect(text).adjusted(-4, -2, 4, 2);
+    textRect.moveTopLeft(point);
+    painter.fillRect(textRect, QColor(0, 0, 0, 160));
+    painter.setPen(color);
+    painter.drawText(textRect.adjusted(4, 1, -4, -1), Qt::AlignLeft | Qt::AlignVCenter, text);
+}
+
+static QImage buildAnnotatedResultImage(const WrapMat &mat)
+{
+    QImage image = MatToQImage(mat.Image).copy();
+    if(image.isNull()){
+        return image;
+    }
+
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QFont font = painter.font();
+    font.setPointSize(qMax(12, image.width() / 90));
+    font.setBold(true);
+    painter.setFont(font);
+
+    QColor titleColor = colorFromInfo(mat.ColorStr);
+    painter.setPen(QPen(QColor(0, 220, 220), 2));
+    painter.drawRect(QRect(QPoint((int)mat.ROI_C1, (int)mat.ROI_R1),
+                           QPoint((int)mat.ROI_C2, (int)mat.ROI_R2)));
+
+    QString title = "Result:" + displayResultName(mat.Result) +
+                    " Cost:" + QString::number(mat.costTime) + "ms";
+    if(!mat.ResultStr.isEmpty()){
+        title += " " + mat.ResultStr;
+    }
+    drawTextWithBack(painter, QPoint(10, 10), title, titleColor);
+
+    const auto &drawInfos = mat.Infos.empty() ? mat.TotalInfos : mat.Infos;
+    for(const auto &info : drawInfos){
+        QColor color = colorFromInfo(info.ColorStr);
+        QRect rect = normalizedRect(info.rect, image.size());
+        if(rect.isEmpty()){
+            continue;
+        }
+
+        painter.setPen(QPen(color, 2));
+        painter.drawRect(rect);
+
+        int textX = qMax(2, rect.left());
+        int textY = qMax(36, rect.top() + 4);
+        QString classText = QString::fromStdString(info.Classes) +
+                            ":" + QString::number(info.confidence, 'f', 2);
+        drawTextWithBack(painter, QPoint(textX, textY), classText, color);
+        drawTextWithBack(painter, QPoint(textX, textY + 22),
+                         "V:" + QString::number((int)info.Brightness), color);
+        drawTextWithBack(painter, QPoint(textX, textY + 44),
+                         "C:" + QString::number((int)info.CCT), color);
+    }
+
+    painter.end();
+    return image;
+}
+
+static QString buildAnnotationToolTip(const WrapMat &mat)
+{
+    QStringList lines;
+    lines << "Result: " + displayResultName(mat.Result);
+    if(!mat.ResultStr.isEmpty()){
+        lines << "Info: " + mat.ResultStr;
+    }
+    lines << "Camera: " + QString::number(mat.CameraIndex + 1);
+    lines << "Point: " + QString::number(mat.SnapIndex + 1);
+    lines << "Trigger: " + QString::number(mat.timeStampEvt);
+    lines << "Snap: " + QString::number(mat.timeStampSnap);
+
+    const auto &infos = mat.Infos.empty() ? mat.TotalInfos : mat.Infos;
+    for(size_t i = 0; i < infos.size(); ++i){
+        const auto &info = infos.at(i);
+        lines << QString("#%1 %2 conf:%3 V:%4 C:%5")
+                     .arg(i + 1)
+                     .arg(QString::fromStdString(info.Classes))
+                     .arg(QString::number(info.confidence, 'f', 2))
+                     .arg((int)info.Brightness)
+                     .arg((int)info.CCT);
+    }
+    return lines.join("\n");
+}
+
 
 
 void FormDxfFile::resizeEvent(QResizeEvent *event){
@@ -363,13 +484,14 @@ void FormDxfFile::resizeEvent(QResizeEvent *event){
 void FormDxfFile::DispImage(const WrapMat & Image, int mapIdx, bool isShowResult)
 {
     //用于显示缓存中的结果
-    (void)isShowResult;
     if(!isValidMapIdx(mapIdx) && Image.Image.empty()){
         return;
     }
 
 #ifdef USE_LABEL_DISP
-    showResult->setPixmap(QPixmap::fromImage(MatToQImage(Image.Image).scaled(showResult->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+    QImage displayImage = isShowResult ? buildAnnotatedResultImage(Image) : MatToQImage(Image.Image).copy();
+    showResult->setPixmap(QPixmap::fromImage(displayImage.scaled(showResult->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+    showResult->setToolTip(buildAnnotationToolTip(Image));
     showResult->setScaledContents(true);
     showResult->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
 #else

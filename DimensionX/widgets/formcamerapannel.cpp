@@ -10,12 +10,21 @@ FormCameraPannel::FormCameraPannel(QWidget *parent)
     , ui(new Ui::FormCameraPannel)
 {
     ui->setupUi(this);
-    if(isSaveImage){
-        ui->pushButton_SaveImage->setStyleSheet("background-color: #65FE99");
-    }
-    else
-    {
-        ui->pushButton_SaveImage->setStyleSheet("background-color: #FE6599");
+    
+    // 根据当前状态设置按钮显示
+    switch(isSaveImage){
+    case 0:
+        ui->pushButton_SaveImage->setStyleSheet("background-color: #FE6599; color: white;");
+        ui->pushButton_SaveImage->setText("不保存图片\nNo Save");
+        break;
+    case 1:
+        ui->pushButton_SaveImage->setStyleSheet("background-color: #FF9933; color: white;");
+        ui->pushButton_SaveImage->setText("保存NG图片\nSave NG");
+        break;
+    case 2:
+        ui->pushButton_SaveImage->setStyleSheet("background-color: #65FE99; color: white;");
+        ui->pushButton_SaveImage->setText("保存所有图片\nSave All");
+        break;
     }
 }
 
@@ -28,6 +37,16 @@ void FormCameraPannel::on_pushButton_LoadImage_clicked()
 {
     QString fileName = QFileDialog::getOpenFileName(nullptr, tr("Load File"), "", tr("Images (*.png *.jpg *.bmp)"));
     emit loadImage(fileName);
+}
+
+
+void FormCameraPannel::on_pushButton_LoadDir_clicked()
+{
+    QString dirName = QFileDialog::getExistingDirectory(nullptr, tr("Load Image Directory"), "");
+    if(dirName.isEmpty()){
+        return;
+    }
+    emit batchTestImages(dirName);
 }
 
 
@@ -61,13 +80,25 @@ void FormCameraPannel::on_pushButton_DrawROI_clicked()
 
 void FormCameraPannel::on_pushButton_SaveImage_clicked()
 {
-    isSaveImage = !isSaveImage;
-    if(isSaveImage){
-        ui->pushButton_SaveImage->setStyleSheet("background-color: #65FE99");
-    }
-    else
-    {
-        ui->pushButton_SaveImage->setStyleSheet("background-color: #FE6599");
+    // 三态循环：0 -> 1 -> 2 -> 0
+    isSaveImage = (isSaveImage + 1) % 3;
+    
+    switch(isSaveImage){
+    case 0:
+        // 不保存 - 红色
+        ui->pushButton_SaveImage->setStyleSheet("background-color: #FE6599; color: white;");
+        ui->pushButton_SaveImage->setText("不保存图片\nNo Save");
+        break;
+    case 1:
+        // 仅保存NG - 橙色
+        ui->pushButton_SaveImage->setStyleSheet("background-color: #FF9933; color: white;");
+        ui->pushButton_SaveImage->setText("保存NG图片\nSave NG");
+        break;
+    case 2:
+        // 保存所有 - 绿色
+        ui->pushButton_SaveImage->setStyleSheet("background-color: #65FE99; color: white;");
+        ui->pushButton_SaveImage->setText("保存所有图片\nSave All");
+        break;
     }
 }
 

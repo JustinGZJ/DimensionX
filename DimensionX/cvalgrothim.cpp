@@ -5,6 +5,75 @@
 #include "Windows.h"
 using namespace HalconCpp;
 
+namespace {
+
+constexpr double LIGHT_OFF_OK_BRIGHTNESS = 30.0;
+
+bool IsELightOffClass(const std::string &className)
+{
+    return QString::fromStdString(className).compare("E-LightOff", Qt::CaseInsensitive) == 0;
+}
+
+bool IsELightOffBrightnessOK(const WrapMat::Info &info)
+{
+    return IsELightOffClass(info.Classes) && (info.Brightness > LIGHT_OFF_OK_BRIGHTNESS);
+}
+
+int GetInfoResult(const WrapMat::Info &info)
+{
+    if(IsELightOffBrightnessOK(info)){
+        return (int)WrapMat::RESULT::OK;
+    }
+    if(WrapMat::contains(WrapMat::getClassesRecheck(), info.Classes)){
+        return (int)WrapMat::RESULT::RECHECK;
+    }
+    if(!WrapMat::contains(WrapMat::getClassesOK(), info.Classes)){
+        return (int)WrapMat::RESULT::NG;
+    }
+    return (int)WrapMat::RESULT::OK;
+}
+
+void ApplyLightOffBrightnessOverride(WrapMat &wrapMat)
+{
+    if(wrapMat.Infos.empty()){
+        return;
+    }
+
+    int result = (int)WrapMat::RESULT::UNCHECK;
+    for(auto &info : wrapMat.Infos){
+        int infoResult = GetInfoResult(info);
+        result |= infoResult;
+
+        if(infoResult == (int)WrapMat::RESULT::NG){
+            info.Color = cv::Scalar(255,0,0);
+            info.ColorStr = "red";
+        }
+        else if(infoResult == (int)WrapMat::RESULT::RECHECK){
+            info.Color = cv::Scalar(0,0,255);
+            info.ColorStr = "blue";
+        }
+        else{
+            info.Color = cv::Scalar(0,255,0);
+            info.ColorStr = "green";
+        }
+    }
+
+    if(HAS_MASK(result, WrapMat::RESULT::NG)){
+        wrapMat.ColorStr = "red";
+        wrapMat.Result = (int)WrapMat::RESULT::NG;
+    }
+    else if(HAS_MASK(result, WrapMat::RESULT::RECHECK)){
+        wrapMat.ColorStr = "blue";
+        wrapMat.Result = (int)WrapMat::RESULT::RECHECK;
+    }
+    else if(HAS_MASK(result, WrapMat::RESULT::OK)){
+        wrapMat.ColorStr = "green";
+        wrapMat.Result = (int)WrapMat::RESULT::OK;
+    }
+}
+
+}
+
 
 
 std::string CvAlgrothim::InitRuntime(std::string onnxFile, std::string labelFile)
@@ -135,12 +204,13 @@ void CvAlgrothim::InferImage(WrapMat &wrapMat)
             }
 
             for(auto & r : wrapMat.Infos){
-                if(WrapMat::contains(WrapMat::getClassesRecheck(),r.Classes)){
+                int infoResult = GetInfoResult(r);
+                if(infoResult == (int)WrapMat::RESULT::RECHECK){
                     wrapMat.Result |= (int)(WrapMat::RESULT::RECHECK);
                     r.Color = cv::Scalar(0,0,255);
                     r.ColorStr = "blue";
                 }
-                else if(!WrapMat::contains(WrapMat::getClassesOK(),r.Classes)){
+                else if(infoResult == (int)WrapMat::RESULT::NG){
                     wrapMat.Result |= (int)WrapMat::RESULT::NG;
                     r.Color = cv::Scalar(255,0,0);
                     r.ColorStr = "red";
@@ -193,6 +263,7 @@ void CvAlgrothim::InferImage(WrapMat &wrapMat)
 
         //qt bug? if qDebug() it run well?
         getCCTAndBrightness(wrapMat);
+        ApplyLightOffBrightnessOverride(wrapMat);
 
     }
 
@@ -411,6 +482,7 @@ void CvAlgrothim::getCCTAndBrightness(WrapMat &wrapMat)
  */
 void CvAlgrothim::runCheck(WrapMat &wMat,  HalconCpp::HTuple Handle)
 {
+    std::lock_guard<std::mutex> inferLock(mtx_Infer);
     // 前置检查：推理引擎是否就绪
     if(!isLoadInferOK){
         FormHistory::Ins()->addInfo(tr("data is not ready"));
@@ -442,6 +514,7 @@ void CvAlgrothim::runCheck(WrapMat &wMat,  HalconCpp::HTuple Handle)
     // 在ROI区域内进行目标检测，识别LED类别（OK类/NG类/复检类）
     // 结果存储在 wMat.Infos 中，每个Info包含：类别、置信度、边界框、亮度、色温等
     InferImage(wMat);
+    ApplyLightOffBrightnessOverride(wMat);
 
     // ========== 第二步：亮度检测 ==========
     // 读取亮度阈值配置
@@ -492,6 +565,11 @@ void CvAlgrothim::runCheck(WrapMat &wMat,  HalconCpp::HTuple Handle)
     }
     // QString Info = "find A " + QString::number(wMat.Infos.size()) ;//+ " part " + QString::number(isCheckPart);
     // FormHistory::Ins()->addInfo(Info);
+}
+
+void CvAlgrothim::runCheckForBatch(WrapMat &wMat, HalconCpp::HTuple Handle)
+{
+    runCheck(wMat, Handle);
 }
 
 bool CvAlgrothim::isBufferEmpty(int mapIdx)

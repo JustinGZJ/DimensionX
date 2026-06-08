@@ -1,5 +1,6 @@
 #include "formserialport.h"
 #include "ui_formserialport.h"
+#include <QDebug>
 
 
 #if 0
@@ -188,6 +189,8 @@ FormSerialPort::FormSerialPort(QWidget *parent)
     }
     setDefaultPara(currentCom(),currentBaud(),currentParity(), currentData(), currentStop(), false);
     ui->pushButton_StartSerials->setText(tr("closed"));
+    ui->label_Content->setWordWrap(true);
+    ui->label_Content->setTextInteractionFlags(Qt::TextSelectableByMouse);
     setContent(tr("offline\n..."));
 }
 
@@ -198,7 +201,21 @@ void FormSerialPort::setTitle(QString title)
 
 void FormSerialPort::setContent(QString content)
 {
-    ui->label_Content->setText(content);
+    contentText = content;
+    refreshContent();
+}
+
+void FormSerialPort::refreshContent()
+{
+    QString text = contentText;
+    if(!lastTxText.isEmpty()){
+        if(!text.isEmpty()){
+            text += "\n";
+        }
+        text += lastTxText;
+    }
+    ui->label_Content->setText(text);
+    ui->label_Content->setToolTip(lastTxFullText);
 }
 
 QStringList FormSerialPort::listPort(){
@@ -312,6 +329,14 @@ void FormSerialPort::on_pushButton_StartSerials_clicked()
 qint64 FormSerialPort::Write(QByteArray Bytes)
 {
     clk_send = clock();
+    const QString hex = QString::fromLatin1(Bytes.toHex(' ').toUpper());
+    lastTxFullText = "TX: " + hex;
+    lastTxText = lastTxFullText;
+    if(hex.length() > 32){
+        lastTxText = "TX: " + hex.left(23) + " ... " + hex.right(8);
+    }
+    qDebug() << "Serial TX" << currentCom() << lastTxFullText;
+    refreshContent();
     return serialPort.get()->write(Bytes);
 }
 

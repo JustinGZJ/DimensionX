@@ -17,12 +17,15 @@ public:
 
 signals:
     void loadImage(QString Path);
+    void batchTestImages(QString Path);
     void snapImage();
     void testImage();
     void drawROI();
 
 private slots:
     void on_pushButton_LoadImage_clicked();
+
+    void on_pushButton_LoadDir_clicked();
 
     void on_pushButton_Snap_clicked();
 

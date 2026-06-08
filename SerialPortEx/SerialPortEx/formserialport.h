@@ -76,6 +76,8 @@ private slots:
     void on_pushButton_StartSerials_clicked();
 
 private:
+    void refreshContent();
+
     //map string to int
     std::unordered_map<QString,int> CUniMap,BUniMap,PUniMap,DUniMap,SUniMap;
     std::unordered_map<QString,int> CUniIdx,BUniIdx,PUniIdx,DUniIdx,SUniIdx;
@@ -86,6 +88,9 @@ private:
     const qsizetype BufferLen = 10000; //10k
     clock_t TimeoutLost = 2000;
     clock_t Timeout = 100;
+    QString contentText;
+    QString lastTxText;
+    QString lastTxFullText;
     std::shared_ptr<QSerialPort> serialPort;
     Ui::FormSerialPort *ui;
 };

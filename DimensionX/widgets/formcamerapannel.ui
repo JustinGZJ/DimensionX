@@ -51,6 +51,20 @@
      <string>连续拍摄/Snap</string>
     </property>
    </widget>
+   <widget class="QPushButton" name="pushButton_LoadDir">
+    <property name="geometry">
+     <rect>
+      <x>310</x>
+      <y>10</y>
+      <width>111</width>
+      <height>51</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>批量验证
+Batch Test</string>
+    </property>
+   </widget>
    <widget class="QPushButton" name="pushButton_Test">
     <property name="geometry">
      <rect>

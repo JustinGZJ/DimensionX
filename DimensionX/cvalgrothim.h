@@ -43,6 +43,7 @@ public:
     std::string InitRuntime(std::string onnxFile = "./DL/best.onnx",std::string labelFile = "./DL/classes.txt");
     bool LoadInferOK(){return isLoadInferOK;}
     void runCheck(WrapMat & wrapMat, HalconCpp::HTuple Handle);
+    void runCheckForBatch(WrapMat & wrapMat, HalconCpp::HTuple Handle);
  //   void addMat(const WrapMat & wMat);
 
     void _run();
@@ -52,6 +53,7 @@ public:
 
 
     std::mutex mtx_Result;
+    std::mutex mtx_Infer;
     std::list<WrapMat> lst_Result;
     //if out is ok true else false
     bool ListImage(WrapMat & wrapMat, int Sel = IMAGE_IN);
