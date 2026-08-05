@@ -274,7 +274,30 @@ void FormSettingLayout::UserActionWhenGetData(QVector<unsigned short> FromPLCDat
                         ToPLCData.push_back((unsigned short)(Value >> 0) & 0xFFFF);
                         ToPLCData.push_back((unsigned short)(Value >> 16) & 0xFFFF);
                         sendPLCData(ToPLCData, DestXBias + InfoAdd);
-                        //    qDebug() << "Dx "<< DestX << " Dy "<< DestY << " fdx " << fDx << " fdy " << fDy;
+                        const QString PointSendLog =
+                            QStringLiteral("[PointSend] CH=%1 RequestIndex=%2 Source=%3 SourceIndex=%4 "
+                                           "CheckIndex=%5 SendX=%6 SendY=%7 CurrentX=%8 CurrentY=%9 "
+                                           "PLCDestX=%10 PLCDestY=%11 Address=D%12 "
+                                           "RawData=[%13,%14,%15,%16]")
+                                .arg(idx + 1)
+                                .arg(shouldIdx)
+                                .arg(RecheckState[idx] ? QStringLiteral("Recheck")
+                                                       : QStringLiteral("Sorted"))
+                                .arg(CurrentIdx)
+                                .arg(ToCheckIndex[idx])
+                                .arg(DestX, 0, 'f', 4)
+                                .arg(DestY, 0, 'f', 4)
+                                .arg(Machine::Ins()->CurrentX.at(idx), 0, 'f', 4)
+                                .arg(Machine::Ins()->CurrentY.at(idx), 0, 'f', 4)
+                                .arg(fDx, 0, 'f', 4)
+                                .arg(fDy, 0, 'f', 4)
+                                .arg(DestXBias + InfoAdd)
+                                .arg(ToPLCData.at(0))
+                                .arg(ToPLCData.at(1))
+                                .arg(ToPLCData.at(2))
+                                .arg(ToPLCData.at(3));
+                        qInfo().noquote() << PointSendLog;
+                        FormHistory::Ins()->addInfo(PointSendLog);
                     }
 
 #if 0
