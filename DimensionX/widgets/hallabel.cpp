@@ -1,5 +1,6 @@
 #include "hallabel.h"
 #include "halkit.h"
+#include "../formhistory.h"
 using namespace HalconCpp;
 
 #define ZOOMRATIO 2.0
@@ -212,7 +213,9 @@ void HALLabel::ReadImage(std::string ImageName)
         dispObject(m_hCurrentImg, false, false);
         FlushBuffer();
     } catch (HalconCpp::HException e) {
-        Q_UNUSED(e);
+        HalconCpp::HTuple error;
+        e.ToHTuple(&error);
+        FormHistory::Ins()->addInfo(QObject::tr("load image failed: ") + QString::fromLocal8Bit(error.ToString().Text()));
     }
 }
 

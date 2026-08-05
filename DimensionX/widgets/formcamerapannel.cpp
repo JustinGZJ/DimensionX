@@ -35,7 +35,10 @@ FormCameraPannel::~FormCameraPannel()
 
 void FormCameraPannel::on_pushButton_LoadImage_clicked()
 {
-    QString fileName = QFileDialog::getOpenFileName(nullptr, tr("Load File"), "", tr("Images (*.png *.jpg *.bmp)"));
+    QString fileName = QFileDialog::getOpenFileName(this, tr("Load File"), "", tr("Images (*.png *.jpg *.jpeg *.bmp)"));
+    if(fileName.isEmpty()){
+        return;
+    }
     emit loadImage(fileName);
 }
 
