@@ -72,9 +72,11 @@ void InitSetting(void)
 
     for(int i = 0; i < 2; i++){
         SetSettingS(KEY_LEAK_CIRCLE_THRES(i),"220") ;
+        SetSettingS(KEY_ISCHECKBIAS(i),"0") ;
         SetSettingS(KEY_LEDBIAS(i),"12") ;
         SetSettingS(KEY_LEAKAREA_THRES(i),"300") ;
-
+        SetSettingS(KEY_LEAK_SKIP_COLUMNS(i),"") ;
+        SetSettingS(KEY_LEAK_COLUMN_MAP(i),"") ;
         SetSettingS(KEY_V_LOWER(i),"60") ;
         SetSettingS(KEY_V_UPPER(i),"200") ;
     }

@@ -5,6 +5,20 @@
 #include "Style.h"
 #include "dialogsettingcheckleak.h"
 #include "ui_dialogsettingcheckleak.h"
+#include <QPushButton>
+
+static void updateCheckButtonStyle(QPushButton *button, bool enabled)
+{
+    if(nullptr == button){
+        return;
+    }
+    if(enabled){
+        button->setStyleSheet("background-color: #65FE99");
+    }
+    else{
+        button->setStyleSheet("background-color: #FE6599");
+    }
+}
 //注意这个默认是要检测的
 
 DialogSettingCheckLeak::DialogSettingCheckLeak(int _MapIdx, QWidget *parent)
@@ -23,14 +37,8 @@ DialogSettingCheckLeak::DialogSettingCheckLeak(int _MapIdx, QWidget *parent)
     QString Title = "通道"+QString::number(MapIdx+1)+" 设置漏光参数 ";
     Title = Title + "Channel "+QString::number(MapIdx+1)+" to setting leak check parameter ";
     setWindowTitle(Title);
-    if(0 == GetSettingI(KEY_ISCHECKLEAK(MapIdx)))
-    {
-        ui->pushButton_EnableCheck->setStyleSheet("background-color: #65FE99");
-    }
-    else
-    {
-        ui->pushButton_EnableCheck->setStyleSheet("background-color: #FE6599");
-    }
+    updateCheckButtonStyle(ui->pushButton_EnableCheck, 0 == GetSettingI(KEY_ISCHECKLEAK(MapIdx)));
+    updateCheckButtonStyle(ui->pushButton_EnableBiasCheck, 0 == GetSettingI(KEY_ISCHECKBIAS(MapIdx)));
 
     auto val = GetSettingS(KEY_LEAK_CIRCLE_THRES(MapIdx));
     ui->lineEdit_ThresHold->setText(val);
@@ -40,6 +48,9 @@ DialogSettingCheckLeak::DialogSettingCheckLeak(int _MapIdx, QWidget *parent)
 
     val = GetSettingS(KEY_LEAKAREA_THRES(MapIdx));
     ui->lineEdit_MinLeakedArea->setText(val);
+
+    val = GetSettingS(KEY_LEAK_SKIP_COLUMNS(MapIdx));
+    ui->lineEdit_SkipColumns->setText(val);
 
     int CCT_LOWER = GetSettingI(KEY_CCT_LOWER(MapIdx));
     int CCT_UPPER = GetSettingI(KEY_CCT_UPPER(MapIdx));
@@ -112,7 +123,11 @@ void DialogSettingCheckLeak::on_pushButton_ApplyParameter_clicked()
 
     SetSettingS(KEY_V_LOWER(MapIdx), QString::number(VLower));
     SetSettingS(KEY_V_UPPER(MapIdx), QString::number(VUpper));
+
+    SetSettingS(KEY_LEAK_SKIP_COLUMNS(MapIdx), ui->lineEdit_SkipColumns->text().trimmed());
     MSerials::SaveSettingData();
+
+    flashHighlightLeds();
 }
 
 
@@ -126,14 +141,22 @@ void DialogSettingCheckLeak::on_pushButton_EnableCheck_clicked()
     {
         SetSettingS(KEY_ISCHECKLEAK(MapIdx),"1");
     }
-    if(0 == GetSettingI(KEY_ISCHECKLEAK(MapIdx)))
+    updateCheckButtonStyle(ui->pushButton_EnableCheck, 0 == GetSettingI(KEY_ISCHECKLEAK(MapIdx)));
+    MSerials::SaveSettingData();
+}
+
+
+void DialogSettingCheckLeak::on_pushButton_EnableBiasCheck_clicked()
+{
+    if(0 != GetSettingI(KEY_ISCHECKBIAS(MapIdx)))
     {
-        ui->pushButton_EnableCheck->setStyleSheet("background-color: #65FE99");
+        SetSettingS(KEY_ISCHECKBIAS(MapIdx),"0");
     }
     else
     {
-        ui->pushButton_EnableCheck->setStyleSheet("background-color: #FE6599");
+        SetSettingS(KEY_ISCHECKBIAS(MapIdx),"1");
     }
+    updateCheckButtonStyle(ui->pushButton_EnableBiasCheck, 0 == GetSettingI(KEY_ISCHECKBIAS(MapIdx)));
     MSerials::SaveSettingData();
 }
 
@@ -185,3 +208,56 @@ void DialogSettingCheckLeak::on_pushButton_Test_clicked()
     }
 }
 
+
+void DialogSettingCheckLeak::flashHighlightLeds()
+{
+    if(!isValidMapIdx(MapIdx)){
+        return;
+    }
+
+    // Draw on the main window's HALLabel instead of the dialog
+    auto & mainHandles = WrapMat::WinHandle();
+    if(MapIdx >= (int)mainHandles.size() || nullptr == mainHandles[MapIdx]){
+        return;
+    }
+
+    WrapMat wMat;
+    wMat.CameraIndex = MapIdx;
+    wMat.SnapIndex = -1;
+
+    try{
+        mainHandles[MapIdx]->toMat(wMat.Image);
+        if(wMat.Image.empty()){
+            return;
+        }
+
+        // Re-run detection with the newly applied parameters
+        CvAlgrothim::Ins()->DispImage(wMat, mainHandles[MapIdx]);
+        CvAlgrothim::Ins()->runCheck(wMat, mainHandles[MapIdx]->GetHandle());
+
+        // Draw all LED rectangles in pink to highlight them
+        auto & Handle = mainHandles[MapIdx]->GetHandle();
+        HalconCpp::HObject hROI;
+        HalconCpp::SetDraw(Handle, "margin");
+        HalconCpp::SetColor(Handle, "magenta");
+        for(const auto & info : wMat.Infos){
+            double R1 = info.rect.y;
+            double C1 = info.rect.x;
+            double R2 = info.rect.y + info.rect.height;
+            double C2 = info.rect.x + info.rect.width;
+            HalconCpp::GenRectangle1(&hROI, R1, C1, R2, C2);
+            HalconCpp::DispObj(hROI, Handle);
+        }
+
+        // Show status text
+        HalconCpp::SetTposition(Handle, 10, 10);
+        std::string msg = "Parameters applied - " + std::to_string(wMat.Infos.size()) + " LEDs";
+        HalconCpp::WriteString(Handle, msg.c_str());
+
+        mainHandles[MapIdx]->FlushBuffer();
+    }catch(cv::Exception & e){
+        (void)e;
+    }catch(HalconCpp::HException & e){
+        (void)e;
+    }
+}

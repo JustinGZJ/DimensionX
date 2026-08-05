@@ -3,11 +3,18 @@
 #include "cvalgrothim.h"
 #include "formhistory.h"
 #include "Windows.h"
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QStringList>
+#include <QTextStream>
+#include <limits>
 using namespace HalconCpp;
 
 namespace {
 
 constexpr double LIGHT_OFF_OK_BRIGHTNESS = 30.0;
+constexpr double LEAK_LED_GUARD_DILATION_RATIO = 0.12;
 
 bool IsELightOffClass(const std::string &className)
 {
@@ -17,6 +24,180 @@ bool IsELightOffClass(const std::string &className)
 bool IsELightOffBrightnessOK(const WrapMat::Info &info)
 {
     return IsELightOffClass(info.Classes) && (info.Brightness > LIGHT_OFF_OK_BRIGHTNESS);
+}
+
+bool IsLeakInfo(const WrapMat::Info &info)
+{
+    const QString classes = QString::fromStdString(info.Classes);
+    return info.LED_LeakArea > 0.0 ||
+           classes.contains("Leak", Qt::CaseInsensitive) ||
+           classes.contains(QStringLiteral("漏光"), Qt::CaseInsensitive);
+}
+
+const char *DisplayInfoColor(const WrapMat::Info &info)
+{
+    return IsLeakInfo(info) ? "yellow" : info.ColorStr.c_str();
+}
+
+bool FitLensEllipse(const cv::Mat &image,
+                    const cv::Rect &rect,
+                    double &centerX,
+                    double &centerY,
+                    double &radius,
+                    cv::RotatedRect &ellipse)
+{
+    if(image.empty()){
+        return false;
+    }
+
+    cv::Rect imageRect(0, 0, image.cols, image.rows);
+    cv::Rect roiRect = rect & imageRect;
+    if(roiRect.width < 40 || roiRect.height < 40){
+        return false;
+    }
+
+    cv::Mat roi = image(roiRect);
+    cv::Mat gray;
+    if(roi.channels() == 3){
+        cv::cvtColor(roi, gray, cv::COLOR_BGR2GRAY);
+    }
+    else{
+        gray = roi.clone();
+    }
+
+    cv::medianBlur(gray, gray, 5);
+    const int minSide = (std::min)(roiRect.width, roiRect.height);
+    cv::Mat edges;
+    cv::Canny(gray, edges, 40, 120);
+    cv::dilate(edges, edges, cv::Mat(), cv::Point(-1, -1), 1);
+
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(edges, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_NONE);
+    if(contours.empty()){
+        return false;
+    }
+
+    const cv::Point2f roiCenter(roiRect.width * 0.5f, roiRect.height * 0.5f);
+    double bestScore = (std::numeric_limits<double>::max)();
+    cv::RotatedRect bestEllipse;
+    const double expectedDiameter = minSide * 0.82;
+
+    for(const auto &contour : contours){
+        if(contour.size() < 20){
+            continue;
+        }
+
+        cv::RotatedRect candidate = cv::fitEllipse(contour);
+        const double majorAxis = (std::max)(candidate.size.width, candidate.size.height);
+        const double minorAxis = (std::min)(candidate.size.width, candidate.size.height);
+        if(minorAxis < minSide * 0.62 || majorAxis < minSide * 0.70 || majorAxis > minSide * 1.08){
+            continue;
+        }
+        if(minorAxis / majorAxis < 0.55){
+            continue;
+        }
+
+        const double dx = candidate.center.x - roiCenter.x;
+        const double dy = candidate.center.y - roiCenter.y;
+        const double centerDistance = std::sqrt(dx*dx + dy*dy);
+        const double diameterError = std::abs((majorAxis + minorAxis) * 0.5 - expectedDiameter);
+        const double area = cv::contourArea(contour);
+        const double score = centerDistance + diameterError * 0.35 - area * 0.0010;
+        if(score < bestScore){
+            bestScore = score;
+            bestEllipse = candidate;
+        }
+    }
+
+    if(bestScore == (std::numeric_limits<double>::max)()){
+        return false;
+    }
+
+    const double bestDx = bestEllipse.center.x - roiCenter.x;
+    const double bestDy = bestEllipse.center.y - roiCenter.y;
+    const double bestCenterDistance = std::sqrt(bestDx*bestDx + bestDy*bestDy);
+    if(bestCenterDistance > minSide * 0.16){
+        return false;
+    }
+
+    ellipse = bestEllipse;
+    ellipse.center.x += roiRect.x;
+    ellipse.center.y += roiRect.y;
+    centerX = ellipse.center.x;
+    centerY = ellipse.center.y;
+    radius = ((std::max)(ellipse.size.width, ellipse.size.height)) * 0.5;
+    return true;
+}
+
+bool IsLeakSkippedByColumn(int mapIdx, int snapIndex)
+{
+    if(snapIndex <= 0){
+        return false;
+    }
+
+    // SnapIndex is 1-based; map index is 0-based.
+    int mapIndex = snapIndex - 1;
+    QStringList columnMap = GetSettingS(KEY_LEAK_COLUMN_MAP(mapIdx)).split(",", Qt::SkipEmptyParts);
+    if(mapIndex >= columnMap.size()){
+        return false;
+    }
+
+    bool ok = false;
+    int zeroBasedColumn = columnMap.at(mapIndex).trimmed().toInt(&ok);
+    if(!ok){
+        return false;
+    }
+
+    int oneBasedColumn = zeroBasedColumn + 1;
+    QStringList skipColumns = GetSettingS(KEY_LEAK_SKIP_COLUMNS(mapIdx)).split(",", Qt::SkipEmptyParts);
+    for(const QString &item : skipColumns){
+        bool ok2 = false;
+        int column = item.trimmed().toInt(&ok2);
+        if(!ok2){
+            continue;
+        }
+
+        if(column == zeroBasedColumn || column == oneBasedColumn){
+            return true;
+        }
+    }
+    return false;
+}
+
+QString ResultName(int result)
+{
+    QStringList names;
+    if(HAS_MASK(result, WrapMat::RESULT::NG)){
+        names << "NG";
+    }
+    if(HAS_MASK(result, WrapMat::RESULT::RECHECK)){
+        names << "RECHECK";
+    }
+    if(HAS_MASK(result, WrapMat::RESULT::OK)){
+        names << "OK";
+    }
+    if(names.isEmpty()){
+        names << "UNCHECK";
+    }
+    return names.join("|");
+}
+
+QString ClassListText(const std::vector<std::string> &classes)
+{
+    QStringList items;
+    for(const auto &name : classes){
+        items << QString::fromStdString(name);
+    }
+    return items.join(";");
+}
+
+QString RectText(const cv::Rect &rect)
+{
+    return QString("x=%1,y=%2,w=%3,h=%4")
+        .arg(rect.x)
+        .arg(rect.y)
+        .arg(rect.width)
+        .arg(rect.height);
 }
 
 int GetInfoResult(const WrapMat::Info &info)
@@ -70,6 +251,71 @@ void ApplyLightOffBrightnessOverride(WrapMat &wrapMat)
         wrapMat.ColorStr = "green";
         wrapMat.Result = (int)WrapMat::RESULT::OK;
     }
+}
+
+void AppendDetectionLog(const WrapMat &wrapMat,
+                        double vLower,
+                        double vUpper,
+                        bool enableLeakCheck,
+                        bool enableBiasCheck,
+                        double circleThreshold,
+                        double biasThreshold,
+                        double leakAreaThreshold)
+{
+    QDir dir;
+    dir.mkpath("./logs/detection");
+
+    const QString filename = "./logs/detection/" +
+                             QDateTime::currentDateTime().toString("yyyyMMdd") +
+                             ".log";
+    QFile file(filename);
+    if(!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)){
+        return;
+    }
+
+    QTextStream out(&file);
+    out.setEncoding(QStringConverter::Utf8);
+
+    const QString now = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
+    out << "[" << now << "]"
+        << " camera=" << wrapMat.CameraIndex
+        << " snap=" << wrapMat.SnapIndex
+        << " result=" << ResultName(wrapMat.Result)
+        << " color=" << QString::fromStdString(wrapMat.ColorStr)
+        << " cost_ms=" << wrapMat.costTime
+        << " infos=" << wrapMat.Infos.size()
+        << " total_infos=" << wrapMat.TotalInfos.size()
+        << "\n";
+    out << "  classes_ok=" << ClassListText(WrapMat::getClassesOK())
+        << " classes_recheck=" << ClassListText(WrapMat::getClassesRecheck())
+        << "\n";
+    out << "  thresholds v_lower=" << vLower
+        << " v_upper=" << vUpper
+        << " leak_enable=" << (enableLeakCheck ? 1 : 0)
+        << " bias_enable=" << (enableBiasCheck ? 1 : 0)
+        << " circle=" << circleThreshold
+        << " bias=" << biasThreshold
+        << " leak_area=" << leakAreaThreshold
+        << "\n";
+
+    int index = 0;
+    for(const auto &info : wrapMat.Infos){
+        out << "  info[" << index << "]"
+            << " class=" << QString::fromStdString(info.Classes)
+            << " class_id=" << info.ClassesID
+            << " confidence=" << QString::number(info.confidence, 'f', 3)
+            << " info_result=" << ResultName(GetInfoResult(info))
+            << " color=" << QString::fromStdString(info.ColorStr)
+            << " brightness=" << QString::number(info.Brightness, 'f', 2)
+            << " cct=" << QString::number(info.CCT, 'f', 2)
+            << " led_bias=" << QString::number(info.LED_Bias, 'f', 2)
+            << " led_leak_area=" << QString::number(info.LED_LeakArea, 'f', 2)
+            << " overlap=" << QString::number(info.OverLapRatio, 'f', 3)
+            << " rect={" << RectText(info.rect) << "}"
+            << "\n";
+        ++index;
+    }
+    out << "\n";
 }
 
 }
@@ -546,23 +792,44 @@ void CvAlgrothim::runCheck(WrapMat &wMat,  HalconCpp::HTuple Handle)
     // ========== 第三步：漏光检测（仅在结果为OK时执行） ==========
     // 触发条件：
     // 1. 当前结果必须为OK（NG和RECHECK不需要漏光检测）
-    // 2. 漏光检测开关开启（KEY_ISCHECKLEAK=0表示开启，注意反逻辑）
-    if((WrapMat::RESULT::OK == wMat.Result) && (0 == GetSettingI(KEY_ISCHECKLEAK(mapIdx)))){
+    // 2. 漏光或偏心检测任一开关开启（0表示开启，注意反逻辑）
+    bool enableLeakCheck = (0 == GetSettingI(KEY_ISCHECKLEAK(mapIdx)));
+    enableLeakCheck = enableLeakCheck && !IsLeakSkippedByColumn(mapIdx, wMat.SnapIndex);
+    bool enableBiasCheck = (0 == GetSettingI(KEY_ISCHECKBIAS(mapIdx)));
+    enableBiasCheck = enableBiasCheck && !IsLeakSkippedByColumn(mapIdx, wMat.SnapIndex);
+    double circleThreshold = GetSettingD(KEY_LEAK_CIRCLE_THRES(mapIdx));
+    double checkPercent = GetSettingD(KEY_LEAK_CIRCLE_PERCENT(mapIdx));
+    double biasThreshold = GetSettingD(KEY_LEDBIAS(mapIdx));
+    double leakAreaThreshold = GetSettingD(KEY_LEAKAREA_THRES(mapIdx));
+    if((WrapMat::RESULT::OK == wMat.Result) && (enableLeakCheck || enableBiasCheck)){
         // 准备漏光检测参数
         CheckLeakPara Para;
         Para.winHandle = Handle;
+        Para.EnableLeakCheck = enableLeakCheck;
+        Para.EnableBiasCheck = enableBiasCheck;
         // RGB阈值：用于分割亮区域（默认200）
-        Para.CircleThreshold = GetSettingD(KEY_LEAK_CIRCLE_THRES(mapIdx));
+        Para.CircleThreshold = circleThreshold;
+        if(checkPercent > 0.0 && checkPercent <= 1.0){
+            Para.CheckPercent = checkPercent;
+        }
         // LED偏心距离阈值：LED中心与透镜中心的最大允许偏差（默认12像素）
-        Para.DistanceThreshold = GetSettingD(KEY_LEDBIAS(mapIdx));
+        Para.DistanceThreshold = biasThreshold;
         // 漏光面积阈值：超过此面积判定为漏光NG（默认300像素²）
-        Para.LeakAreaThreshold = GetSettingD(KEY_LEAKAREA_THRES(mapIdx));
+        Para.LeakAreaThreshold = leakAreaThreshold;
         
         // 执行漏光检测（Halcon算法）
         // 检测内容：1. LED是否存在  2. LED是否偏心  3. 是否有漏光
         // 如果检测到问题，会在CheckLeak内部将wMat.Result标记为NG
         CheckLeak(wMat, Para);
     }
+    AppendDetectionLog(wMat,
+                       VLower,
+                       VUpper,
+                       enableLeakCheck,
+                       enableBiasCheck,
+                       circleThreshold,
+                       biasThreshold,
+                       leakAreaThreshold);
     // QString Info = "find A " + QString::number(wMat.Infos.size()) ;//+ " part " + QString::number(isCheckPart);
     // FormHistory::Ins()->addInfo(Info);
 }
@@ -586,6 +853,15 @@ std::string FixedPrecesion(double value){
     char msg[32];
     sprintf_s(msg,"%.2lf", value);
     return msg;
+}
+
+static void WriteInfoLine(HalconCpp::HTuple handle, double col, const std::string &text)
+{
+    HalconCpp::HTuple row, currentCol;
+    HalconCpp::NewLine(handle);
+    HalconCpp::GetTposition(handle, &row, &currentCol);
+    HalconCpp::SetTposition(handle, row, col);
+    HalconCpp::WriteString(handle, text.c_str());
 }
 
 void CvAlgrothim::DispResult( WrapMat & Image, HALLabel *label, bool isShowResult)
@@ -623,7 +899,7 @@ void CvAlgrothim::DispResult( WrapMat & Image, HALLabel *label, bool isShowResul
                 R2 = info.rect.y + info.rect.height;
                 C2 = info.rect.x + info.rect.width;
                 HalconCpp::GenRectangle1(&hROI,R1,C1,R2,C2);
-                HalconCpp::SetColor(Handle, info.ColorStr.c_str());
+                HalconCpp::SetColor(Handle, DisplayInfoColor(info));
                 HalconCpp::DispObj(hROI,Handle);
 
                 HalconCpp::HTuple Row,Col;
@@ -634,16 +910,15 @@ void CvAlgrothim::DispResult( WrapMat & Image, HALLabel *label, bool isShowResul
                 HalconCpp::WriteString(Handle,StrResult.c_str());
                 //StrResult = "V:"+QString::number((int)info.Brightness);
                 StrResult = "V:"+std::to_string((int)info.Brightness);
-                HalconCpp::NewLine(Handle);
-                HalconCpp::GetTposition(Handle, &Row, &Col);
-                HalconCpp::SetTposition(Handle, Row,C1+1);
-                HalconCpp::WriteString(Handle,StrResult.c_str());
+                WriteInfoLine(Handle, C1+1, StrResult);
                 StrResult = "C:"+std::to_string((int)info.CCT);
-                HalconCpp::NewLine(Handle);
-                HalconCpp::GetTposition(Handle, &Row, &Col);
-                HalconCpp::SetTposition(Handle, Row,C1+1);
-                //HalconCpp::WriteString(Handle,StrResult.toStdString().c_str());
-                HalconCpp::WriteString(Handle,StrResult.c_str());
+                WriteInfoLine(Handle, C1+1, StrResult);
+                if(info.LED_Bias > 0.0){
+                    WriteInfoLine(Handle, C1+1, "Bias:"+FixedPrecesion(info.LED_Bias));
+                }
+                if(info.LED_LeakArea > 0.0){
+                    WriteInfoLine(Handle, C1+1, "Leak:"+FixedPrecesion(info.LED_LeakArea));
+                }
             }
 
             Image.ResultStr = QString::fromStdString(InfoClasses);
@@ -652,6 +927,19 @@ void CvAlgrothim::DispResult( WrapMat & Image, HALLabel *label, bool isShowResul
             //QString Title = tr("Checking LED Number is ") + QString::number(Image.SnapIndex) + tr(" and cost time is ") + QString::number(Image.costTime) + "ms";
             std::string Title = std::string("Checking LED Number is ") + std::to_string(Image.SnapIndex) + std::string(" and cost time is ") + std::to_string(Image.costTime) + "ms";
             HalconCpp::WriteString(Handle,Title.c_str());
+
+            // Draw pink rectangles for skipped columns
+            if(IsLeakSkippedByColumn(mapIdx, Image.SnapIndex)){
+                HalconCpp::SetColor(Handle, "magenta");
+                for(auto & info : Image.Infos){
+                    R1 = info.rect.y;
+                    C1 = info.rect.x;
+                    R2 = info.rect.y + info.rect.height;
+                    C2 = info.rect.x + info.rect.width;
+                    HalconCpp::GenRectangle1(&hROI,R1,C1,R2,C2);
+                    HalconCpp::DispObj(hROI,Handle);
+                }
+            }
         }
         else if(!Image.Image.empty())
         {
@@ -686,7 +974,7 @@ void CvAlgrothim::DispResult( WrapMat & Image, HALLabel *label, bool isShowResul
                 R2 = info.rect.y + info.rect.height;
                 C2 = info.rect.x + info.rect.width;
                 HalconCpp::GenRectangle1(&hROI,R1,C1,R2,C2);
-                HalconCpp::SetColor(Handle, info.ColorStr.c_str());
+                HalconCpp::SetColor(Handle, DisplayInfoColor(info));
                 HalconCpp::DispObj(hROI,Handle);
 
                 HalconCpp::HTuple Row,Col;
@@ -727,16 +1015,28 @@ void CvAlgrothim::DispResult( WrapMat & Image, HALLabel *label, bool isShowResul
                 HalconCpp::WriteString(Handle,StrResult.c_str());
                 //StrResult = "V:"+QString::number((int)info.Brightness);
                 StrResult = "V:"+std::to_string((int)info.Brightness);
-                HalconCpp::NewLine(Handle);
-                HalconCpp::GetTposition(Handle, &Row, &Col);
-                HalconCpp::SetTposition(Handle, Row,C1+1);
-                HalconCpp::WriteString(Handle,StrResult.c_str());
+                WriteInfoLine(Handle, C1+1, StrResult);
                 StrResult = "C:"+std::to_string((int)info.CCT);
-                HalconCpp::NewLine(Handle);
-                HalconCpp::GetTposition(Handle, &Row, &Col);
-                HalconCpp::SetTposition(Handle, Row,C1+1);
-                //HalconCpp::WriteString(Handle,StrResult.toStdString().c_str());
-                HalconCpp::WriteString(Handle,StrResult.c_str());
+                WriteInfoLine(Handle, C1+1, StrResult);
+                if(info.LED_Bias > 0.0){
+                    WriteInfoLine(Handle, C1+1, "Bias:"+FixedPrecesion(info.LED_Bias));
+                }
+                if(info.LED_LeakArea > 0.0){
+                    WriteInfoLine(Handle, C1+1, "Leak:"+FixedPrecesion(info.LED_LeakArea));
+                }
+            }
+
+            // Draw pink rectangles for skipped columns
+            if(IsLeakSkippedByColumn(mapIdx, Image.SnapIndex)){
+                HalconCpp::SetColor(Handle, "magenta");
+                for(auto & info : Image.Infos){
+                    R1 = info.rect.y;
+                    C1 = info.rect.x;
+                    R2 = info.rect.y + info.rect.height;
+                    C2 = info.rect.x + info.rect.width;
+                    HalconCpp::GenRectangle1(&hROI,R1,C1,R2,C2);
+                    HalconCpp::DispObj(hROI,Handle);
+                }
             }
 
 #endif
@@ -783,6 +1083,14 @@ void CvAlgrothim::DispImage(const WrapMat & Image, HALLabel *label)
 
 
 
+static void StoreResultInfo(WrapMat & wMat, int mapIdx)
+{
+    if((wMat.SnapIndex >= 0) && (wMat.SnapIndex < static_cast<int>(Machine::Ins()->ResultInfoBuffer[mapIdx].size())))
+    {
+        Machine::Ins()->ResultInfoBuffer[mapIdx].at(wMat.SnapIndex) = wMat;
+    }
+}
+
 void CheckDecideResult(WrapMat & wMat,int mapIdx){
     //记录结果,只有Check才需要记录 Display只是显示，不需要记录
     //防止溢出
@@ -804,10 +1112,7 @@ void CheckDecideResult(WrapMat & wMat,int mapIdx){
         wMat.isNeedCheck = true;
     }
 
-    if((Machine::Ins()->ResultInfoBuffer[mapIdx].size() >= (wMat.SnapIndex)) && (wMat.SnapIndex >= 0))
-    {
-        Machine::Ins()->ResultInfoBuffer[mapIdx].at(wMat.SnapIndex) = wMat;
-    }
+    StoreResultInfo(wMat, mapIdx);
 }
 
 
@@ -875,6 +1180,7 @@ void CvAlgrothim::_run(){
 
                     if("Display" == wMat.SnapDestination){
                         DispResult(wMat,wMat.WinHandle().at(wMat.CameraIndex), false);
+                        StoreResultInfo(wMat, mapIdx);
                     }
                     else
                     {
@@ -939,6 +1245,7 @@ void CvAlgrothim::run(){
                 wMat.costTime = clock64()-StartTick;
                 if("Display" == wMat.SnapDestination){
                     DispResult(wMat,wMat.WinHandle().at(wMat.CameraIndex), false);
+                    StoreResultInfo(wMat, mapIdx);
                 }
                 else
                 {
@@ -1066,11 +1373,15 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
     // Local iconic variables
     HObject  ho_ROI_Mirror, ho_ROI_0, ho_TrainingImages;
     HObject  ho_ModelImage, ho_ROI, ho_ComponentRegions;
-    HObject  ho_ImageReduced, ho_R, ho_G, ho_B, ho_RegionR, ho_RegionG;
+    HObject  ho_ImageReduced, ho_R, ho_G, ho_B, ho_H, ho_S, ho_V;
+    HObject  ho_Gray, ho_GrayMedian, ho_ImageROI, ho_BrightRegion;
+    HObject  ho_BrightConnected, ho_CoreCandidates, ho_LEDCore, ho_RegionR, ho_RegionG;
     HObject  ho_RegionB, ho_RegionRG, ho_RegionRGBOrg, ho_RegionRGB;
     HObject  ho_ConnectedRegions, ho_SelectedRegionsNoHole, ho_ConnectedMayBeLED;
     HObject  ho_SelectedRegionsLED, ho_RegionLED, ho_Arrow, ho_DestCross;
-    HObject  ho_RegionDifference, ho_ObjectSelected, ho_Image;
+    HObject  ho_LensRegion, ho_LensClosed, ho_LensFilled, ho_LensConnected, ho_LensCandidates, ho_LensSelected;
+    HObject  ho_LEDGuard, ho_LeakBrightRegion, ho_LeakOpened;
+    HObject  ho_RegionDifference, ho_LeakCandidates, ho_ObjectSelected, ho_Image;
 
 
     // Local control variables
@@ -1084,6 +1395,13 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
     HTuple  hv_AreaLED, hv_RowLED, hv_ColumnLED, hv_Distance;
     HTuple  hv_WhichisLED, hv_Number, hv_I, hv_Dis, hv_LEDX;
     HTuple  hv_LEDY, hv_NoCenterNumber, hv_Area, hv_Row, hv_Column;
+    HTuple  hv_MinGray, hv_MaxGray, hv_RangeGray, hv_ThresholdLow, hv_CoreNumber;
+    HTuple  hv_LeakGuardRadius, hv_LeakThreshold;
+    HTuple  hv_FitRadius;
+    HTuple  hv_EllipsePhi, hv_EllipseRadius1, hv_EllipseRadius2;
+    HTuple  hv_LensThreshold, hv_LensNumber, hv_LensArea, hv_LensRow, hv_LensColumn;
+    HTuple  hv_LensIdx, hv_LensDistance, hv_LensDistanceMin, hv_LensRadius;
+    HTuple  hv_Channels;
     HTuple  hv_Exception;
 
     try {
@@ -1117,7 +1435,11 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
     }
 
     // ========== 遍历每个YOLO检测到的目标框 ==========
+    constexpr int MIN_LENS_BOX_SIZE = 100;
+
     for(auto & info: wMat.Infos){
+        info.LED_Bias = 0.0;
+        info.LED_LeakArea = 0.0;
         bool isToLabel = false;  // 标记是否已经标注过错误（避免重复标注）
         
         // 计算检测框的边界坐标
@@ -1125,7 +1447,13 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
         double r1 = info.rect.y;                      // 左上角Y坐标
         double c2 = info.rect.x + info.rect.width;    // 右下角X坐标
         double r2 = info.rect.y + info.rect.height;   // 右下角Y坐标
-        
+        if(info.rect.width < MIN_LENS_BOX_SIZE || info.rect.height < MIN_LENS_BOX_SIZE){
+            info.Classes = "NoLens";
+            info.ColorStr = "red";
+            wMat.ColorStr = "red";
+            wMat.Result = (int)WrapMat::RESULT::NG;
+            continue;
+        }
         // 计算检测圆的半径（基于检测框尺寸的70%）
         // GuessRadius = CheckPercent × ((高度 + 宽度) / 4)
         hv_GuessRadius = hv_CheckPercent*(((r2-r1) + (c2-c1))*0.25);
@@ -1133,6 +1461,22 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
         // 计算透镜中心坐标（检测框的几何中心）
         hv_CenterX = 0.5*(c1+c2);
         hv_CenterY = 0.5*(r1+r2);
+        double fittedCenterX = hv_CenterX[0].D();
+        double fittedCenterY = hv_CenterY[0].D();
+        double fittedRadius = hv_GuessRadius[0].D();
+        cv::RotatedRect fittedEllipse;
+        hv_FitRadius = 0.0;
+        hv_EllipseRadius1 = 0.0;
+        hv_EllipseRadius2 = 0.0;
+        hv_EllipsePhi = 0.0;
+        if(FitLensEllipse(wMat.Image, info.rect, fittedCenterX, fittedCenterY, fittedRadius, fittedEllipse)){
+            hv_CenterX = fittedCenterX;
+            hv_CenterY = fittedCenterY;
+            hv_FitRadius = fittedRadius;
+            hv_EllipseRadius1 = ((std::max)(fittedEllipse.size.width, fittedEllipse.size.height)) * 0.5;
+            hv_EllipseRadius2 = ((std::min)(fittedEllipse.size.width, fittedEllipse.size.height)) * 0.5;
+            hv_EllipsePhi = fittedEllipse.angle * CV_PI / 180.0;
+        }
 
         // 异常处理：捕获Halcon算法可能抛出的异常
         try{
@@ -1144,6 +1488,15 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
             SetDraw(hv_WindowHandle, "margin");
             SetColor(hv_WindowHandle, "cyan");
             DispObj(ho_ROI_Mirror, hv_WindowHandle);
+            if (0 != (int(hv_EllipseRadius1>0)))
+            {
+                HObject ho_FitEllipse;
+                GenEllipse(&ho_FitEllipse, hv_CenterY, hv_CenterX, hv_EllipsePhi,
+                           hv_EllipseRadius1, hv_EllipseRadius2);
+                SetColor(hv_WindowHandle, "orange");
+                DispObj(ho_FitEllipse, hv_WindowHandle);
+                SetColor(hv_WindowHandle, "cyan");
+            }
             
             // 提取ROI区域的图像
             SetDraw(hv_WindowHandle, "fill");
@@ -1151,17 +1504,70 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
             
             // ========== 步骤2: RGB三通道分离与阈值分割 ==========
             // 将图像分解为R、G、B三个通道
-            Decompose3(ho_ImageReduced, &ho_R, &ho_G, &ho_B);
+            CountChannels(ho_ImageReduced, &hv_Channels);
+            if (0 != (int(hv_Channels==3)))
+            {
+                Decompose3(ho_ImageReduced, &ho_R, &ho_G, &ho_B);
+                TransFromRgb(ho_R, ho_G, ho_B, &ho_H, &ho_S, &ho_V, "hsv");
+            }
+            else
+            {
+                CopyImage(ho_ImageReduced, &ho_V);
+            }
+            MedianImage(ho_V, &ho_GrayMedian, "circle", 3, "mirrored");
+            ReduceDomain(ho_GrayMedian, ho_ROI_Mirror, &ho_ImageROI);
+            MinMaxGray(ho_ROI_Mirror, ho_GrayMedian, 0, &hv_MinGray, &hv_MaxGray, &hv_RangeGray);
+
+            hv_LensThreshold = hv_MinGray + (hv_MaxGray-hv_MinGray)*0.18;
+            Threshold(ho_ImageROI, &ho_LensRegion, hv_LensThreshold, 255);
+            ClosingCircle(ho_LensRegion, &ho_LensClosed, 6.0);
+            FillUp(ho_LensClosed, &ho_LensFilled);
+            Connection(ho_LensFilled, &ho_LensConnected);
+            SelectShape(ho_LensConnected, &ho_LensCandidates, "area", "and",
+                        hv_GuessRadius*hv_GuessRadius*1.2,
+                        hv_GuessRadius*hv_GuessRadius*4.5);
+            SelectShape(ho_LensCandidates, &ho_LensCandidates, "circularity", "and", 0.35, 1.0);
+            CountObj(ho_LensCandidates, &hv_LensNumber);
+            if (false && (0 != (int(hv_LensNumber>0))))
+            {
+                AreaCenter(ho_LensCandidates, &hv_LensArea, &hv_LensRow, &hv_LensColumn);
+                hv_LensDistanceMin = -1;
+                hv_LensIdx = 0;
+                {
+                    HTuple end_val_lens = hv_LensNumber-1;
+                    HTuple step_val_lens = 1;
+                    for (HTuple hv_J=0; hv_J.Continue(end_val_lens, step_val_lens); hv_J += step_val_lens)
+                    {
+                        DistancePp(HTuple(hv_LensRow[hv_J]), HTuple(hv_LensColumn[hv_J]),
+                                   hv_CenterY, hv_CenterX, &hv_LensDistance);
+                        if (0 != (int(hv_LensDistanceMin<0)))
+                        {
+                            hv_LensDistanceMin = hv_LensDistance;
+                            hv_LensIdx = hv_J;
+                        }
+                        else if (0 != (int(hv_LensDistanceMin>hv_LensDistance)))
+                        {
+                            hv_LensDistanceMin = hv_LensDistance;
+                            hv_LensIdx = hv_J;
+                        }
+                    }
+                }
+                SelectObj(ho_LensCandidates, &ho_LensSelected, hv_LensIdx+1);
+                SmallestCircle(ho_LensSelected, &hv_CenterY, &hv_CenterX, &hv_LensRadius);
+                GenCircle(&ho_ROI_Mirror, hv_CenterY, hv_CenterX, hv_GuessRadius);
+                ReduceDomain(ho_GrayMedian, ho_ROI_Mirror, &ho_ImageROI);
+                SetDraw(hv_WindowHandle, "margin");
+                SetColor(hv_WindowHandle, "orange");
+                DispObj(ho_LensSelected, hv_WindowHandle);
+                SetDraw(hv_WindowHandle, "fill");
+            }
             
             // 对每个通道进行阈值分割（提取亮度 >= CircleThreshold 的区域）
-            Threshold(ho_R, &ho_RegionR, hv_CircleThreshold, 255);  // R通道阈值200
-            Threshold(ho_G, &ho_RegionG, hv_CircleThreshold, 255);  // G通道阈值200
-            Threshold(ho_B, &ho_RegionB, hv_CircleThreshold, 255);  // B通道阈值200
+            Threshold(ho_ImageROI, &ho_RegionRGBOrg, hv_CircleThreshold, 255);
 
             // ========== 步骤3: 求交集找出白色亮区域 ==========
             // RGB三通道都亮的区域才是真正的白色亮区（LED或漏光）
-            Intersection(ho_RegionR, ho_RegionG, &ho_RegionRG);      // R∩G
-            Intersection(ho_RegionRG, ho_RegionB, &ho_RegionRGBOrg); // (R∩G)∩B
+            // Use brightness instead of RGB intersection so warm LEDs are not filtered out by a low B channel.
             
             // 形态学开运算去除小噪点（圆形结构元素，半径2.5）
             OpeningCircle(ho_RegionRGBOrg, &ho_RegionRGB, hv_OpenCircleVal);
@@ -1183,8 +1589,42 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
                         hv_CircleArea, 2000);
 
             // ========== 步骤5: 检查是否找到LED ==========
+            MinMaxGray(ho_ROI_Mirror, ho_GrayMedian, 0, &hv_MinGray, &hv_MaxGray, &hv_RangeGray);
+            hv_ThresholdLow = hv_MaxGray-10;
+            if (0 != (int(hv_ThresholdLow<0)))
+            {
+                hv_ThresholdLow = 0;
+            }
+            Threshold(ho_ImageROI, &ho_BrightRegion, hv_ThresholdLow, 255);
+            Connection(ho_BrightRegion, &ho_BrightConnected);
+            SelectShape(ho_BrightConnected, &ho_CoreCandidates, "area", "and", 5, 800);
+            CountObj(ho_CoreCandidates, &hv_CoreNumber);
+            if (0 != (int(hv_CoreNumber<1)))
+            {
+                hv_ThresholdLow = hv_MaxGray-20;
+                if (0 != (int(hv_ThresholdLow<0)))
+                {
+                    hv_ThresholdLow = 0;
+                }
+                Threshold(ho_ImageROI, &ho_BrightRegion, hv_ThresholdLow, 255);
+                Connection(ho_BrightRegion, &ho_BrightConnected);
+                SelectShape(ho_BrightConnected, &ho_CoreCandidates, "area", "and", 5, 1500);
+                CountObj(ho_CoreCandidates, &hv_CoreNumber);
+            }
+            if (0 != (int(hv_CoreNumber<1)))
+            {
+                hv_ThresholdLow = hv_MaxGray-35;
+                if (0 != (int(hv_ThresholdLow<0)))
+                {
+                    hv_ThresholdLow = 0;
+                }
+                Threshold(ho_ImageROI, &ho_BrightRegion, hv_ThresholdLow, 255);
+                Connection(ho_BrightRegion, &ho_BrightConnected);
+                SelectShape(ho_BrightConnected, &ho_CoreCandidates, "area", "and", 5, 3000);
+            }
+
             HalconCpp::HTuple hv_Number = 0;
-            CountObj(ho_ConnectedMayBeLED, &hv_Number);
+            CountObj(ho_CoreCandidates, &hv_Number);
             
             // 如果没有找到符合条件的LED区域 → NG
             if (0 != (int(hv_Number<1)))
@@ -1203,7 +1643,7 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
             
             // ========== 步骤6: 定位真正的LED（选择最靠近透镜中心的区域） ==========
             // 计算所有候选LED的质心坐标
-            AreaCenter(ho_SelectedRegionsLED, &hv_AreaLED, &hv_RowLED, &hv_ColumnLED);
+            AreaCenter(ho_CoreCandidates, &hv_AreaLED, &hv_RowLED, &hv_ColumnLED);
             
             // 初始化变量
             hv_Distance = -1;      // 最小距离（初始值-1表示未初始化）
@@ -1211,7 +1651,7 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
             hv_LEDX = 0;           // LED中心X坐标
             hv_LEDY = 0;           // LED中心Y坐标
             
-            CountObj(ho_SelectedRegionsLED, &hv_Number);
+            CountObj(ho_CoreCandidates, &hv_Number);
             
             // 遍历所有候选LED，找出距离透镜中心最近的那个
             {
@@ -1240,22 +1680,59 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
             // 提取选中的LED区域
             hv_LEDX = HTuple(hv_ColumnLED[hv_WhichisLED]);
             hv_LEDY = HTuple(hv_RowLED[hv_WhichisLED]);
-            SelectObj(ho_SelectedRegionsLED, &ho_RegionLED, 1+hv_WhichisLED);
+            SelectObj(ho_CoreCandidates, &ho_LEDCore, 1+hv_WhichisLED);
             
             // 重新计算LED的精确质心（用于后续偏心检测）
 #if 0
             SetColor(hv_WindowHandle, "forest green");
 #else
-            SetColor(hv_WindowHandle, "magenta");  // 洋红色显示选中的LED
-            AreaCenter(ho_RegionLED, &hv_AreaLED, &hv_LEDY, &hv_LEDX);
+            AreaCenter(ho_LEDCore, &hv_AreaLED, &hv_LEDY, &hv_LEDX);
 #endif
-            DispObj(ho_RegionLED, hv_WindowHandle);
+
+            CountObj(ho_SelectedRegionsLED, &hv_Number);
+            if (0 != (int(hv_Number>0)))
+            {
+                AreaCenter(ho_SelectedRegionsLED, &hv_AreaLED, &hv_RowLED, &hv_ColumnLED);
+                hv_Distance = -1;
+                hv_WhichisLED = 0;
+                {
+                    HTuple end_val122 = hv_Number-1;
+                    HTuple step_val122 = 1;
+                    for (hv_I=0; hv_I.Continue(end_val122, step_val122); hv_I += step_val122)
+                    {
+                        DistancePp(HTuple(hv_RowLED[hv_I]), HTuple(hv_ColumnLED[hv_I]), hv_LEDY,
+                                   hv_LEDX, &hv_Dis);
+                        if (0 != (int(hv_Distance<0)))
+                        {
+                            hv_Distance = hv_Dis;
+                            hv_WhichisLED = hv_I;
+                        }
+                        else if (0 != (int(hv_Distance>hv_Dis)))
+                        {
+                            hv_Distance = hv_Dis;
+                            hv_WhichisLED = hv_I;
+                        }
+                    }
+                }
+                SelectObj(ho_SelectedRegionsLED, &ho_RegionLED, 1+hv_WhichisLED);
+            }
+            else
+            {
+                SelectObj(ho_LEDCore, &ho_RegionLED, 1);
+            }
+            hv_LeakGuardRadius = hv_GuessRadius*LEAK_LED_GUARD_DILATION_RATIO;
+            DilationCircle(ho_LEDCore, &ho_LEDGuard, hv_LeakGuardRadius);
+            SetColor(hv_WindowHandle, "forest green");
+            DispObj(ho_LEDGuard, hv_WindowHandle);
             // ========== 步骤7: LED偏心检测 ==========
             // 计算LED中心与透镜中心的距离（偏心距离）
             DistancePp(hv_LEDY, hv_LEDX, hv_CenterY, hv_CenterX, &hv_BiasDis);
+            if(checkLeakPara.EnableBiasCheck){
+                info.LED_Bias = hv_BiasDis[0].D();
+            }
 
             // 判断偏心距离是否超过阈值（默认12像素）
-            if (0 != (int(hv_BiasDis>hv_DistanceThreshold)))
+            if (checkLeakPara.EnableBiasCheck && (0 != (int(hv_BiasDis>hv_DistanceThreshold))))
             {
                 // 偏心超标 → NG
                 hv_isOK = 0;
@@ -1292,13 +1769,34 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
             // 原理：亮区域 - LED区域 = 漏光区域
             // 如果漏光区域面积超过阈值，则判定为漏光NG
             
+            if(checkLeakPara.EnableLeakCheck)
+            {
             hv_NoCenterNumber = 0;
             
             // 计算差集：所有亮区域 - LED区域 = 可能的漏光区域
-            Difference(ho_SelectedRegionsNoHole, ho_RegionLED, &ho_RegionDifference);
+            hv_LeakThreshold = hv_MaxGray-45;
+            if (0 != (int(hv_LeakThreshold<hv_CircleThreshold)))
+            {
+                hv_LeakThreshold = hv_CircleThreshold;
+            }
+            if (0 != (int(hv_LeakThreshold>255)))
+            {
+                hv_LeakThreshold = 255;
+            }
+            Threshold(ho_ImageROI, &ho_LeakBrightRegion, hv_LeakThreshold, 255);
+            OpeningCircle(ho_LeakBrightRegion, &ho_LeakOpened, hv_OpenCircleVal);
+
+            hv_LeakGuardRadius = hv_GuessRadius*LEAK_LED_GUARD_DILATION_RATIO;
+            DilationCircle(ho_LEDCore, &ho_LEDGuard, hv_LeakGuardRadius);
+            SetDraw(hv_WindowHandle, "margin");
+            SetColor(hv_WindowHandle, "purple");
+            DispObj(ho_LEDGuard, hv_WindowHandle);
+            SetDraw(hv_WindowHandle, "fill");
+            Difference(ho_LeakOpened, ho_LEDGuard, &ho_RegionDifference);
+            Connection(ho_RegionDifference, &ho_LeakCandidates);
             
             // 统计漏光候选区域的数量
-            CountObj(ho_RegionDifference, &hv_NoCenterNumber);
+            CountObj(ho_LeakCandidates, &hv_NoCenterNumber);
             
             // 注意：Halcon的区域索引从1开始（不是0）
             hv_LeakArea = 0.0;
@@ -1310,7 +1808,7 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
                 for (hv_I=1; hv_I.Continue(end_val170, step_val170); hv_I += step_val170)
                 {
                     // 选择第i个漏光候选区域
-                    SelectObj(ho_RegionDifference, &ho_ObjectSelected, hv_I);
+                    SelectObj(ho_LeakCandidates, &ho_ObjectSelected, hv_I);
                     
                     // 计算该区域的面积和质心
                     AreaCenter(ho_ObjectSelected, &hv_Area, &hv_Row, &hv_Column);
@@ -1321,10 +1819,14 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
                     
                     {
                         // 判断漏光面积是否超过阈值（默认300像素²）
+                        if (0 != (int(hv_Area>hv_LeakArea)))
+                        {
+                            hv_LeakArea = hv_Area;
+                        }
                         if (0 != (int(hv_Area<hv_LeakAreaThreshold)))
                         {
                             // 面积小于阈值 → 正常，绿色显示
-                            SetColor(hv_WindowHandle, "green");
+                            SetColor(hv_WindowHandle, "orange");
                         }
                         else
                         {
@@ -1349,6 +1851,8 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
                         DispObj(ho_ObjectSelected, hv_WindowHandle);
                     }
                 }
+            }
+            info.LED_LeakArea = hv_LeakArea[0].D();
             }
         }
         // ========== 异常处理 ==========

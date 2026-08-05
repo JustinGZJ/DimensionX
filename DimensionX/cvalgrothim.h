@@ -22,6 +22,8 @@ struct CheckLeakPara
 
     double DistanceThreshold = 32;
     double LeakAreaThreshold = 90;
+    bool EnableBiasCheck = true;
+    bool EnableLeakCheck = true;
     //return
     bool isOK = 1;
     double LeakArea = 0.0;

@@ -126,7 +126,59 @@
      </rect>
     </property>
     <property name="text">
-     <string>启用检测/Enable check</string>
+     <string>启用漏光</string>
+    </property>
+   </widget>
+   <widget class="QPushButton" name="pushButton_EnableBiasCheck">
+    <property name="geometry">
+     <rect>
+      <x>160</x>
+      <y>20</y>
+      <width>151</width>
+      <height>31</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>启用偏心</string>
+    </property>
+   </widget>
+   <widget class="QLabel" name="label_SkipColumns">
+    <property name="geometry">
+     <rect>
+      <x>0</x>
+      <y>140</y>
+      <width>211</width>
+      <height>21</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>跳过漏光列/Skip Leak Cols</string>
+    </property>
+   </widget>
+   <widget class="QLineEdit" name="lineEdit_SkipColumns">
+    <property name="geometry">
+     <rect>
+      <x>220</x>
+      <y>140</y>
+      <width>91</width>
+      <height>23</height>
+     </rect>
+    </property>
+    <property name="placeholderText">
+     <string>如:1,3,5</string>
+    </property>
+   </widget>
+   <widget class="QLabel" name="label_SkipColumnsHint">
+    <property name="geometry">
+     <rect>
+      <x>0</x>
+      <y>170</y>
+      <width>311</width>
+      <height>21</height>
+     </rect>
+    </property>
+    <property name="text">
+     <string>列号从0或1开始均可,逗号分隔</string>
     </property>
    </widget>
   </widget>

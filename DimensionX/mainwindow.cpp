@@ -359,6 +359,41 @@ MainWindow::MainWindow(QWidget *parent)
         }
         settingLayout->UpdateSortData(Data,mapIdx);
 
+        if(!Data.empty()){
+            const float tolerance = 3.0f;
+            QStringList columnMap;
+            int column = 0;
+            float prevX = Data.front().x;
+            for(const auto & pt : Data){
+                if(std::abs(pt.x - prevX) > tolerance){
+                    column++;
+                    prevX = pt.x;
+                }
+                columnMap << QString::number(column);
+            }
+            SetSettingS(KEY_LEAK_COLUMN_MAP(mapIdx), columnMap.join(","));
+
+            // Color skipped column items pink on the DXF canvas
+            QStringList skipColumns = GetSettingS(KEY_LEAK_SKIP_COLUMNS(mapIdx)).split(",", Qt::SkipEmptyParts);
+            if(!skipColumns.isEmpty()){
+                auto & sortedItems = dxflayout->formDxfFile->getCanvas(mapIdx)->SortedItem;
+                for(int i = 0; i < sortedItems.size() && i < columnMap.size(); ++i){
+                    int itemColumn = columnMap.at(i).toInt();
+                    int itemColumnOneBased = itemColumn + 1;
+                    for(const QString &sc : skipColumns){
+                        bool ok = false;
+                        int skipCol = sc.trimmed().toInt(&ok);
+                        if(!ok) continue;
+                        if(skipCol == itemColumn || skipCol == itemColumnOneBased){
+                            auto qitem = reinterpret_cast<QAbstractGraphicsShapeItem*>(sortedItems.at(i));
+                            qitem->setBrush(QBrush(QColor(255, 0, 255))); // magenta/pink
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         if(!settingLayout->isConnectedPLC()){
             return;
         }

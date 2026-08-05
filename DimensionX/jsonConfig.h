@@ -163,10 +163,14 @@ int main(int argc, char *argv[])
 
 //检测漏光的相关参数
 #define KEY_ISCHECKLEAK(x) QString("IS_CHECKLEAK_"+QString::number(x))
+//检测led和透镜的偏心距离开关
+#define KEY_ISCHECKBIAS(x) QString("IS_CHECKBIAS_"+QString::number(x))
 //检测led和透镜的偏心距离
 #define KEY_LEDBIAS(x) QString("LEAK_LEDBIAS_"+QString::number(x))
 //检测漏光面积
 #define KEY_LEAKAREA_THRES(x) QString("LEAK_LEDAREA_THRES_"+QString::number(x))
+#define KEY_LEAK_SKIP_COLUMNS(x) QString("LEAK_SKIP_COLUMNS_"+QString::number(x))
+#define KEY_LEAK_COLUMN_MAP(x) QString("LEAK_COLUMN_MAP_"+QString::number(x))
 //检测的二值化值
 #define KEY_LEAK_CIRCLE_THRES(x) QString("LEAK_CIRCLE_THRES_"+QString::number(x))
 //灯珠的80%范围里检测，防止外围的检测成漏光
@@ -529,8 +533,11 @@ static void ReInitSettingData()
         SetSettingS(KEY_V_UPPER(i),"255");
 
         SetSettingS(KEY_ISCHECKLEAK(i),"0");
+        SetSettingS(KEY_ISCHECKBIAS(i),"0");
         SetSettingS(KEY_LEDBIAS(i),"32");
         SetSettingS(KEY_LEAKAREA_THRES(i),"300");
+        SetSettingS(KEY_LEAK_SKIP_COLUMNS(i),"");
+        SetSettingS(KEY_LEAK_COLUMN_MAP(i),"");
         SetSettingS(KEY_LEAK_CIRCLE_THRES(i),"200");
         SetSettingS(KEY_LEAK_CIRCLE_PERCENT(i),"0.8");
 

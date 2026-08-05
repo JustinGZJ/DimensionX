@@ -3,6 +3,7 @@
 
 #include <QDialog>
 #include "hallabel.h"
+#include "wrapmat.h"
 
 namespace Ui {
 class DialogSettingCheckLeak;
@@ -33,9 +34,14 @@ private slots:
 
     void on_pushButton_EnableCheck_clicked();
 
+    void on_pushButton_EnableBiasCheck_clicked();
+
     void on_pushButton_LoadImage_clicked();
 
     void on_pushButton_Test_clicked();
+
+private:
+    void flashHighlightLeds();
 
 private:
     Ui::DialogSettingCheckLeak *ui;

@@ -672,6 +672,28 @@ void FormDxfFile::setItemResult(int Idx, int Result, int mapIdx, QString ErrorIn
     //搞不好有bug，因为是异步传输,其他线程
     CHECK_MAPIDX(mapIdx);
     try{
+        // Check if this item is in a skipped column - keep pink if so
+        if(Result == (int)WrapMat::RESULT::UNCHECK){
+            QStringList columnMap = GetSettingS(KEY_LEAK_COLUMN_MAP(mapIdx)).split(",", Qt::SkipEmptyParts);
+            QStringList skipColumns = GetSettingS(KEY_LEAK_SKIP_COLUMNS(mapIdx)).split(",", Qt::SkipEmptyParts);
+            if(Idx < columnMap.size() && !skipColumns.isEmpty()){
+                int itemColumn = columnMap.at(Idx).toInt();
+                int itemColumnOneBased = itemColumn + 1;
+                for(const QString &sc : skipColumns){
+                    bool ok = false;
+                    int skipCol = sc.trimmed().toInt(&ok);
+                    if(!ok) continue;
+                    if(skipCol == itemColumn || skipCol == itemColumnOneBased){
+                        auto item = canvasViews.at(mapIdx)->SortedItem.at(Idx);
+                        item->setVisible(true);
+                        item->setBrush(QBrush(QColor(255, 0, 255))); // keep pink
+                        item->setData(USERINFO_ERRORINFO, "Skipped");
+                        return;
+                    }
+                }
+            }
+        }
+
         QColor color;
         WrapMat::RESULT result = (WrapMat::RESULT)Result;
         switch(result){
@@ -721,10 +743,35 @@ void FormDxfFile::clearItemResult(int mapIdx)
 {
     CHECK_MAPIDX(mapIdx);
     try{
-        for(auto & item :  canvasViews.at(mapIdx)->SortedItem)
-        {
-            auto qitem = reinterpret_cast<QAbstractGraphicsShapeItem*>(item);
-            qitem->setBrush(QBrush(QColor(255,255,0)));
+        // Load column map and skip columns
+        QStringList columnMap = GetSettingS(KEY_LEAK_COLUMN_MAP(mapIdx)).split(",", Qt::SkipEmptyParts);
+        QStringList skipColumns = GetSettingS(KEY_LEAK_SKIP_COLUMNS(mapIdx)).split(",", Qt::SkipEmptyParts);
+
+        auto & sortedItems = canvasViews.at(mapIdx)->SortedItem;
+        for(int i = 0; i < (int)sortedItems.size(); ++i){
+            auto qitem = reinterpret_cast<QAbstractGraphicsShapeItem*>(sortedItems.at(i));
+
+            // Check if this item is in a skipped column
+            bool isSkipped = false;
+            if(i < columnMap.size() && !skipColumns.isEmpty()){
+                int itemColumn = columnMap.at(i).toInt();
+                int itemColumnOneBased = itemColumn + 1;
+                for(const QString &sc : skipColumns){
+                    bool ok = false;
+                    int skipCol = sc.trimmed().toInt(&ok);
+                    if(!ok) continue;
+                    if(skipCol == itemColumn || skipCol == itemColumnOneBased){
+                        isSkipped = true;
+                        break;
+                    }
+                }
+            }
+
+            if(isSkipped){
+                qitem->setBrush(QBrush(QColor(255, 0, 255))); // pink for skipped
+            }else{
+                qitem->setBrush(QBrush(QColor(255, 255, 0))); // yellow for normal
+            }
         }
 
     }catch(std::exception & e)
