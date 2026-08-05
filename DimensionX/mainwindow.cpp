@@ -48,7 +48,7 @@ page 3 show statics
 */
 
 // 图片保存模式：0=不保存，1=仅保存NG，2=保存所有
-int isSaveImage = 0;
+int isSaveImage = 1;
 ThreadSaveImage saveImage;
 
 
@@ -475,7 +475,6 @@ MainWindow::MainWindow(QWidget *parent)
         Datas.push_back(0);
         //?
         settingLayout->sendPLCData(Datas,InfoAdd);
-
     }
             );
 

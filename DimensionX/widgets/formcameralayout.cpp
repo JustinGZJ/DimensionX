@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <limits>
 
 static cv::Scalar colorFromResult(const std::string &colorStr)
 {
@@ -54,6 +55,10 @@ static QString getNGReason(const WrapMat &wMat)
         // 亮度过高
         if(classes.contains("bright", Qt::CaseInsensitive)){
             return "Bright";
+        }
+
+        if(classes.contains("NoLens", Qt::CaseInsensitive) || classes.contains("No Lens", Qt::CaseInsensitive)){
+            return "NoLens";
         }
 
         // 漏光检测：No LED
@@ -111,6 +116,216 @@ static int textY(int baseY, int minY)
     return baseY > minY ? baseY : minY;
 }
 
+static void drawOutlinedRect(cv::Mat &image, const cv::Rect &rect, const cv::Scalar &color, int thickness)
+{
+    cv::rectangle(image, rect, cv::Scalar(0, 0, 0), thickness + 3);
+    cv::rectangle(image, rect, color, thickness);
+}
+
+static void drawOutlinedRect(cv::Mat &image, const cv::Point &pt1, const cv::Point &pt2,
+                             const cv::Scalar &color, int thickness)
+{
+    cv::rectangle(image, pt1, pt2, cv::Scalar(0, 0, 0), thickness + 3);
+    cv::rectangle(image, pt1, pt2, color, thickness);
+}
+
+static void drawOutlinedText(cv::Mat &image, const std::string &text, const cv::Point &org,
+                             double fontScale, const cv::Scalar &color, int thickness)
+{
+    cv::putText(image, text, org, cv::FONT_HERSHEY_SIMPLEX, fontScale,
+                cv::Scalar(0, 0, 0), thickness + 2);
+    cv::putText(image, text, org, cv::FONT_HERSHEY_SIMPLEX, fontScale, color, thickness);
+}
+
+static void drawShiftedContours(cv::Mat &image, const std::vector<std::vector<cv::Point>> &contours,
+                                const cv::Point &offset, const cv::Scalar &color, int thickness)
+{
+    std::vector<std::vector<cv::Point>> shifted = contours;
+    for(auto &contour : shifted){
+        for(auto &point : contour){
+            point += offset;
+        }
+    }
+    cv::drawContours(image, shifted, -1, cv::Scalar(0, 0, 0), thickness + 3);
+    cv::drawContours(image, shifted, -1, color, thickness);
+}
+
+static void drawBatchLeakOverlay(const cv::Mat &source, cv::Mat &marked,
+                                 const WrapMat::Info &info, double leakUpper)
+{
+    cv::Rect imageRect(0, 0, source.cols, source.rows);
+    cv::Rect roi = info.rect & imageRect;
+    if(roi.width < 16 || roi.height < 16){
+        return;
+    }
+
+    cv::Mat roiImage = source(roi);
+    cv::Mat gray;
+    if(roiImage.channels() == 1){
+        gray = roiImage.clone();
+    }
+    else{
+        cv::cvtColor(roiImage, gray, cv::COLOR_BGR2GRAY);
+    }
+
+    cv::medianBlur(gray, gray, 5);
+
+    double minGray = 0.0;
+    double maxGray = 0.0;
+    cv::minMaxLoc(gray, &minGray, &maxGray);
+    double range = maxGray - minGray;
+    if(range < 12.0){
+        return;
+    }
+
+    cv::Mat coreMask;
+    double coreThreshold = maxGray - range * 0.28;
+    cv::threshold(gray, coreMask, coreThreshold, 255, cv::THRESH_BINARY);
+    cv::morphologyEx(coreMask, coreMask, cv::MORPH_OPEN,
+                     cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3)));
+
+    cv::Mat labels, stats, centroids;
+    int count = cv::connectedComponentsWithStats(coreMask, labels, stats, centroids, 8);
+    int bestLabel = -1;
+    double bestScore = (std::numeric_limits<double>::max)();
+    cv::Point2d roiCenter(roi.width * 0.5, roi.height * 0.5);
+    for(int label = 1; label < count; ++label){
+        int area = stats.at<int>(label, cv::CC_STAT_AREA);
+        if(area < 8){
+            continue;
+        }
+        cv::Point2d center(centroids.at<double>(label, 0), centroids.at<double>(label, 1));
+        double distance = cv::norm(center - roiCenter);
+        double score = distance - area * 0.02;
+        if(score < bestScore){
+            bestScore = score;
+            bestLabel = label;
+        }
+    }
+
+    cv::Mat selectedCore = cv::Mat::zeros(coreMask.size(), CV_8UC1);
+    cv::Point2d coreCenter = roiCenter;
+    double coreRadius = (std::min)(roi.width, roi.height) * 0.08;
+    if(bestLabel > 0){
+        selectedCore = labels == bestLabel;
+        coreCenter = cv::Point2d(centroids.at<double>(bestLabel, 0), centroids.at<double>(bestLabel, 1));
+        double coreArea = stats.at<int>(bestLabel, cv::CC_STAT_AREA);
+        coreRadius = (std::max)(coreRadius, std::sqrt(coreArea / CV_PI) * 1.8);
+
+        std::vector<std::vector<cv::Point>> coreContours;
+        cv::findContours(selectedCore, coreContours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        drawShiftedContours(marked, coreContours, roi.tl(), cv::Scalar(0, 180, 0), 2);
+    }
+
+    cv::Mat leakMask;
+    double leakThreshold = maxGray - range * 0.45;
+    cv::threshold(gray, leakMask, leakThreshold, 255, cv::THRESH_BINARY);
+    cv::morphologyEx(leakMask, leakMask, cv::MORPH_OPEN,
+                     cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3)));
+
+    cv::Mat guardMask = cv::Mat::zeros(leakMask.size(), CV_8UC1);
+    cv::circle(guardMask, coreCenter, (int)(coreRadius + 3.0), cv::Scalar(255), -1);
+    leakMask.setTo(0, guardMask);
+
+    std::vector<std::vector<cv::Point>> leakContours;
+    cv::findContours(leakMask, leakContours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    std::vector<std::vector<cv::Point>> filteredContours;
+    double maxArea = roi.area() * 0.25;
+    for(const auto &contour : leakContours){
+        double area = cv::contourArea(contour);
+        if(area >= 4.0 && area <= maxArea){
+            filteredContours.push_back(contour);
+        }
+    }
+
+    if(!filteredContours.empty()){
+        cv::Scalar leakColor = info.LED_LeakArea > leakUpper ? cv::Scalar(0, 0, 255) : cv::Scalar(0, 165, 255);
+        drawShiftedContours(marked, filteredContours, roi.tl(), leakColor, 2);
+    }
+}
+
+static QString safeFileToken(QString text)
+{
+    if(text.isEmpty()){
+        return "Unknown";
+    }
+
+    static const QString invalidChars = "<>:\"/\\|?*";
+    for(int i = 0; i < text.size(); ++i){
+        QChar ch = text.at(i);
+        if(ch.isSpace() || invalidChars.contains(ch)){
+            text[i] = '_';
+        }
+    }
+    while(text.contains("__")){
+        text.replace("__", "_");
+    }
+    return text.trimmed();
+}
+
+static bool classContains(const WrapMat::Info &info, const QString &text)
+{
+    return QString::fromStdString(info.Classes).contains(text, Qt::CaseInsensitive);
+}
+
+static bool isLeakInfo(const WrapMat::Info &info)
+{
+    return info.LED_LeakArea > 0.0 || classContains(info, "Leak");
+}
+
+static const char *halconInfoColor(const WrapMat::Info &info)
+{
+    return isLeakInfo(info) ? "yellow" : info.ColorStr.c_str();
+}
+
+static bool isBiasInfo(const WrapMat::Info &info)
+{
+    return info.LED_Bias > 0.0 || classContains(info, "Bias");
+}
+
+static QString rectToken(const WrapMat::Info &info)
+{
+    return QString("x%1_y%2_w%3_h%4")
+        .arg(info.rect.x)
+        .arg(info.rect.y)
+        .arg(info.rect.width)
+        .arg(info.rect.height);
+}
+
+static QString batchFileBaseName(const QFileInfo &fileInfo, const WrapMat &wMat)
+{
+    QStringList parts;
+    parts << fileInfo.completeBaseName();
+    parts << resultName(wMat.Result);
+
+    if(HAS_MASK(wMat.Result, WrapMat::RESULT::NG)){
+        QString reason = getNGReason(wMat);
+        parts << reason;
+
+        for(const auto &info : wMat.Infos){
+            if(reason == "NoLens"){
+                parts << rectToken(info);
+                break;
+            }
+            if(reason == "Leak" && isLeakInfo(info)){
+                parts << rectToken(info);
+                parts << ("leak" + QString::number((int)info.LED_LeakArea));
+                break;
+            }
+            if(reason == "Bias" && isBiasInfo(info)){
+                parts << rectToken(info);
+                parts << ("bias" + QString::number(info.LED_Bias, 'f', 1));
+                break;
+            }
+        }
+    }
+
+    for(QString &part : parts){
+        part = safeFileToken(part);
+    }
+    return parts.join("_") + ".jpg";
+}
+
 static void drawBatchResult(WrapMat &wMat)
 {
     if(wMat.Image.empty()){
@@ -121,33 +336,49 @@ static void drawBatchResult(WrapMat &wMat)
     if(1 == marked.channels()){
         cv::cvtColor(marked, marked, cv::COLOR_GRAY2BGR);
     }
+    cv::Mat source = marked.clone();
 
-    cv::Scalar roiColor(255, 255, 0);
-    cv::rectangle(marked,
-                  cv::Point((int)wMat.ROI_C1, (int)wMat.ROI_R1),
-                  cv::Point((int)wMat.ROI_C2, (int)wMat.ROI_R2),
-                  roiColor,
-                  2);
+    cv::Scalar roiColor(0, 255, 255);
+    drawOutlinedRect(marked,
+                     cv::Point((int)wMat.ROI_C1, (int)wMat.ROI_R1),
+                     cv::Point((int)wMat.ROI_C2, (int)wMat.ROI_R2),
+                     roiColor,
+                     4);
+
+    double biasUpper = GetSettingD(KEY_LEDBIAS(wMat.CameraIndex));
+    double leakUpper = GetSettingD(KEY_LEAKAREA_THRES(wMat.CameraIndex));
 
     for(auto &info : wMat.Infos){
         cv::Scalar color = colorFromResult(info.ColorStr);
-        cv::rectangle(marked, info.rect, color, 2);
+        drawBatchLeakOverlay(source, marked, info, leakUpper);
+        drawOutlinedRect(marked, info.rect, color, 3);
 
         std::string text = info.Classes + ":" + fixedPrecision(info.confidence);
-        cv::putText(marked, text, cv::Point(info.rect.x, textY(info.rect.y + 18, 18)),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 1);
-        cv::putText(marked, "V:" + std::to_string((int)info.Brightness),
-                    cv::Point(info.rect.x, textY(info.rect.y + 36, 36)),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 1);
-        cv::putText(marked, "C:" + std::to_string((int)info.CCT),
-                    cv::Point(info.rect.x, textY(info.rect.y + 54, 54)),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 1);
+        drawOutlinedText(marked, text, cv::Point(info.rect.x, textY(info.rect.y + 18, 18)),
+                         0.6, color, 2);
+        drawOutlinedText(marked, "V:" + std::to_string((int)info.Brightness),
+                         cv::Point(info.rect.x, textY(info.rect.y + 38, 38)),
+                         0.6, color, 2);
+        drawOutlinedText(marked, "C:" + std::to_string((int)info.CCT),
+                         cv::Point(info.rect.x, textY(info.rect.y + 58, 58)),
+                         0.6, color, 2);
+        if(isBiasInfo(info)){
+            drawOutlinedRect(marked, info.rect, color, 5);
+            drawOutlinedText(marked, ("Bias:" + fixedPrecision(info.LED_Bias) + "/Limit:" + fixedPrecision(biasUpper)),
+                             cv::Point(info.rect.x, textY(info.rect.y + 78, 78)),
+                             0.6, color, 2);
+        }
+        if(isLeakInfo(info)){
+            drawOutlinedRect(marked, info.rect, color, 5);
+            drawOutlinedText(marked, ("Leak:" + fixedPrecision(info.LED_LeakArea) + "/Limit:" + fixedPrecision(leakUpper)),
+                             cv::Point(info.rect.x, textY(info.rect.y + 118, 118)),
+                             0.6, color, 2);
+        }
     }
 
     std::string title = "Result:" + resultName(wMat.Result).toStdString() +
                         " Cost:" + std::to_string(wMat.costTime) + "ms";
-    cv::putText(marked, title, cv::Point(10, 28), cv::FONT_HERSHEY_SIMPLEX,
-                0.8, colorFromResult(wMat.ColorStr), 2);
+    drawOutlinedText(marked, title, cv::Point(10, 28), 0.8, colorFromResult(wMat.ColorStr), 2);
 
     wMat.Image = marked;
 }
@@ -233,42 +464,8 @@ FormCameraLayout::FormCameraLayout(QWidget *parent)
             FormHistory::Ins()->addInfo(tr("no image found for batch test"));
             return;
         }
-
-        // 创建结果分类子目录
-        QDir okDir(sourceDir.filePath("marked/OK"));
-        QDir ngDir(sourceDir.filePath("marked/NG"));
-        QDir recheckDir(sourceDir.filePath("marked/RECHECK"));
-
-        okDir.mkpath(".");
-        ngDir.mkpath(".");
-        recheckDir.mkpath(".");
-
-        // 在NG目录下创建按原因分类的子目录
-        QDir ngNotFoundDir(sourceDir.filePath("marked/NG/NotFound"));
-        QDir ngClassScratchDir(sourceDir.filePath("marked/NG/ClassNG_Scratch"));
-        QDir ngClassLeakDir(sourceDir.filePath("marked/NG/ClassNG_Leak"));
-        QDir ngClassLightOffDir(sourceDir.filePath("marked/NG/ClassNG_LightOff"));
-        QDir ngClassAbnormalDir(sourceDir.filePath("marked/NG/ClassNG_Abnormal"));
-        QDir ngClassDamagedDir(sourceDir.filePath("marked/NG/ClassNG_Damaged"));
-        QDir ngClassOtherDir(sourceDir.filePath("marked/NG/ClassNG_Other"));
-        QDir ngBrightDir(sourceDir.filePath("marked/NG/Bright"));
-        QDir ngNoLedDir(sourceDir.filePath("marked/NG/NoLED"));
-        QDir ngBiasDir(sourceDir.filePath("marked/NG/Bias"));
-        QDir ngLeakDir(sourceDir.filePath("marked/NG/Leak"));
-        QDir ngOtherDir(sourceDir.filePath("marked/NG/Other"));
-
-        ngNotFoundDir.mkpath(".");
-        ngClassScratchDir.mkpath(".");
-        ngClassLeakDir.mkpath(".");
-        ngClassLightOffDir.mkpath(".");
-        ngClassAbnormalDir.mkpath(".");
-        ngClassDamagedDir.mkpath(".");
-        ngClassOtherDir.mkpath(".");
-        ngBrightDir.mkpath(".");
-        ngNoLedDir.mkpath(".");
-        ngBiasDir.mkpath(".");
-        ngLeakDir.mkpath(".");
-        ngOtherDir.mkpath(".");
+        QDir markedDir(sourceDir.filePath("marked"));
+        markedDir.mkpath(".");
 
         Machine::Ins()->ContinueSnap[CurrentWindowIndex] = false;
         int okCount = 0;
@@ -299,61 +496,19 @@ FormCameraLayout::FormCameraLayout(QWidget *parent)
                 wMat.costTime = clock64() - startTick;
                 drawBatchResult(wMat);
 
-                // 根据检测结果确定保存目录
-                QString outPath;
-                QString baseName = fileInfo.completeBaseName() + ".jpg";
+                QString baseName = batchFileBaseName(fileInfo, wMat);
+                QString outPath = markedDir.filePath(baseName);
 
                 if(HAS_MASK(wMat.Result, WrapMat::RESULT::NG)){
-                    // 分析NG原因并分类
-                    QString ngReason = getNGReason(wMat);
-                    if(ngReason == "NotFound"){
-                        outPath = ngNotFoundDir.filePath(baseName);
-                    }
-                    else if(ngReason == "ClassNG_Scratch"){
-                        outPath = ngClassScratchDir.filePath(baseName);
-                    }
-                    else if(ngReason == "ClassNG_Leak"){
-                        outPath = ngClassLeakDir.filePath(baseName);
-                    }
-                    else if(ngReason == "ClassNG_LightOff"){
-                        outPath = ngClassLightOffDir.filePath(baseName);
-                    }
-                    else if(ngReason == "ClassNG_Abnormal"){
-                        outPath = ngClassAbnormalDir.filePath(baseName);
-                    }
-                    else if(ngReason == "ClassNG_Damaged"){
-                        outPath = ngClassDamagedDir.filePath(baseName);
-                    }
-                    else if(ngReason == "ClassNG_Other"){
-                        outPath = ngClassOtherDir.filePath(baseName);
-                    }
-                    else if(ngReason == "Bright"){
-                        outPath = ngBrightDir.filePath(baseName);
-                    }
-                    else if(ngReason == "NoLED"){
-                        outPath = ngNoLedDir.filePath(baseName);
-                    }
-                    else if(ngReason == "Bias"){
-                        outPath = ngBiasDir.filePath(baseName);
-                    }
-                    else if(ngReason == "Leak"){
-                        outPath = ngLeakDir.filePath(baseName);
-                    }
-                    else{
-                        outPath = ngOtherDir.filePath(baseName);
-                    }
                     ngCount++;
                 }
                 else if(HAS_MASK(wMat.Result, WrapMat::RESULT::RECHECK)){
-                    outPath = recheckDir.filePath(baseName);
                     recheckCount++;
                 }
                 else if(HAS_MASK(wMat.Result, WrapMat::RESULT::OK)){
-                    outPath = okDir.filePath(baseName);
                     okCount++;
                 }
                 else{
-                    outPath = ngOtherDir.filePath(baseName);
                     ngCount++;
                 }
 
@@ -499,7 +654,7 @@ void FormCameraLayout::DispImage(const WrapMat & Image,  int mapIdx, bool isShow
                 C2 = info.rect.x + info.rect.width;
                 HalconCpp::GenRectangle1(&hROI,R1,C1,R2,C2);
                 //HalconCpp::SetColor(Handle, "green");
-                HalconCpp::SetColor(Handle, info.ColorStr.c_str());
+                HalconCpp::SetColor(Handle, halconInfoColor(info));
                 HalconCpp::DispObj(hROI,Handle);
 
                 HalconCpp::HTuple Row,Col;
@@ -516,6 +671,13 @@ void FormCameraLayout::DispImage(const WrapMat & Image,  int mapIdx, bool isShow
                 HalconCpp::GetTposition(Handle, &Row, &Col);
                 HalconCpp::SetTposition(Handle, Row,C1+1);
                 HalconCpp::WriteString(Handle,StrResult.toStdString().c_str());
+                if(info.LED_LeakArea > 0.0){
+                    StrResult = "Leak:"+QString::number(info.LED_LeakArea, 'f', 0);
+                    HalconCpp::NewLine(Handle);
+                    HalconCpp::GetTposition(Handle, &Row, &Col);
+                    HalconCpp::SetTposition(Handle, Row,C1+1);
+                    HalconCpp::WriteString(Handle,StrResult.toStdString().c_str());
+                }
             }
 
             HalconCpp::SetColor(Handle, Image.ColorStr.c_str());
@@ -556,7 +718,7 @@ void FormCameraLayout::DispImage(const WrapMat & Image,  int mapIdx, bool isShow
                 R2 = info.rect.y + info.rect.height;
                 C2 = info.rect.x + info.rect.width;
                 HalconCpp::GenRectangle1(&hROI,R1,C1,R2,C2);
-                HalconCpp::SetColor(Handle, info.ColorStr.c_str());
+                HalconCpp::SetColor(Handle, halconInfoColor(info));
                 HalconCpp::DispObj(hROI,Handle);
 
                 HalconCpp::HTuple Row,Col;
@@ -573,6 +735,13 @@ void FormCameraLayout::DispImage(const WrapMat & Image,  int mapIdx, bool isShow
                 HalconCpp::GetTposition(Handle, &Row, &Col);
                 HalconCpp::SetTposition(Handle, Row,C1+1);
                 HalconCpp::WriteString(Handle,StrResult.toStdString().c_str());
+                if(info.LED_LeakArea > 0.0){
+                    StrResult = "Leak:"+QString::number(info.LED_LeakArea, 'f', 0);
+                    HalconCpp::NewLine(Handle);
+                    HalconCpp::GetTposition(Handle, &Row, &Col);
+                    HalconCpp::SetTposition(Handle, Row,C1+1);
+                    HalconCpp::WriteString(Handle,StrResult.toStdString().c_str());
+                }
             }
         }
 

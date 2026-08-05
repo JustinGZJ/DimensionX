@@ -45,6 +45,26 @@ static QString fixedText(double value)
     return QString::number(value, 'f', 2);
 }
 
+static void cleanExpiredImageDirs(const QString &saveRootPath, int keepDays)
+{
+    QDir rootDir(saveRootPath);
+    if(!rootDir.exists()){
+        return;
+    }
+
+    QDate expireDate = QDate::currentDate().addDays(-keepDays);
+    const QStringList dirs = rootDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for(const QString &subdir : dirs){
+        QDate dirDate = QDate::fromString(subdir, "yyyyMMdd");
+        if(dirDate.isValid() && dirDate < expireDate){
+            QDir expiredDir(rootDir.filePath(subdir));
+            if(!expiredDir.removeRecursively()){
+                qDebug() << "failed to remove expired image directory:" << expiredDir.absolutePath();
+            }
+        }
+    }
+}
+
 // 分析NG的具体原因并返回分类名称
 static QString getNGReason(const WrapMat &wMat)
 {
@@ -168,6 +188,16 @@ static cv::Mat buildMarkedImage(const WrapMat &mat)
         cv::putText(marked, ("C:" + QString::number((int)info.CCT)).toStdString(),
                     cv::Point(info.rect.x, saveTextY(info.rect.y + 54, 54)),
                     cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 1);
+        if(info.LED_Bias > 0.0){
+            cv::putText(marked, ("Bias:" + fixedText(info.LED_Bias)).toStdString(),
+                        cv::Point(info.rect.x, saveTextY(info.rect.y + 72, 72)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 1);
+        }
+        if(info.LED_LeakArea > 0.0){
+            cv::putText(marked, ("Leak:" + fixedText(info.LED_LeakArea)).toStdString(),
+                        cv::Point(info.rect.x, saveTextY(info.rect.y + 90, 90)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.55, color, 1);
+        }
     }
 
     QString title = "Result:" + saveResultName(mat.Result) + " Cost:" + QString::number(mat.costTime) + "ms";
@@ -212,7 +242,9 @@ static void writeMarkInfo(const QString &filename, const WrapMat &mat)
 
 ThreadSaveImage::ThreadSaveImage(QObject *parent)
     : QThread{parent}
-{}
+{
+    cleanExpiredImageDirs("./data", 7);
+}
 
 void ThreadSaveImage::run()
 {
@@ -348,15 +380,6 @@ void ThreadSaveImage::run()
                 }
             }catch(cv::Exception & E){
                 (void)E;
-            }
-            // 删除7天前的数据
-            QStringList dirs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-            QDate sevenDaysAgo = QDate::currentDate().addDays(-7);
-            foreach (const QString &subdir, dirs) {
-                QDate dirDate = QDate::fromString(subdir, "yyyyMMdd");
-                if (dirDate.isValid() && dirDate < sevenDaysAgo) {
-                    dir.rmdir(SaveRootPath + "/" + subdir);
-                }
             }
         }
         mutex.unlock();
