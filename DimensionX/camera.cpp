@@ -156,14 +156,14 @@ unsigned int threadSnap(void *p){
                     wrapMat.isRecheckImage = true;
                 }
                 else if("Display" == wrapMat.SnapDestination){
-                    wrapMat.SnapIndex =-1;
+                    wrapMat.SnapIndex = evt.getIndex();
                     wrapMat.isRecheckImage = false;
                 }
                 else{
                     wrapMat.isRecheckImage = false;
+                    wrapMat.SnapIndex=evt.getIndex() + evt.getExtraData1() - evt.getExtraData();
                 }
                 wrapMat.CameraIndex=CameraIndex;
-                wrapMat.SnapIndex=evt.getIndex() + evt.getExtraData1() - evt.getExtraData();
                 //CvAlgrothim::Ins()->addMat(wrapMat);
                 CvAlgrothim::Ins()->ListImage(wrapMat,IMAGE_IN);
             }
@@ -219,14 +219,14 @@ void ThreadCamera::run(){
                     wrapMat.isRecheckImage = true;
                 }
                 else if("Display" == wrapMat.SnapDestination){
-                    wrapMat.SnapIndex =-1;
+                    wrapMat.SnapIndex = evt.getIndex();
                     wrapMat.isRecheckImage = false;
                 }
                 else{
                     wrapMat.isRecheckImage = false;
+                    wrapMat.SnapIndex=evt.getIndex() + evt.getExtraData1() - evt.getExtraData();
                 }
                 wrapMat.CameraIndex=CameraIndex;
-                wrapMat.SnapIndex=evt.getIndex() + evt.getExtraData1() - evt.getExtraData();
                 //CvAlgrothim::Ins()->addMat(wrapMat);
                 CvAlgrothim::Ins()->ListImage(wrapMat,IMAGE_IN);
             }

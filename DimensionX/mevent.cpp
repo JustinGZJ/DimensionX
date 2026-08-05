@@ -1,4 +1,5 @@
 #include "mevent.h"
+#include "machine.h"
 #include "process.h"
 #include "windows.h"
 #include <iostream>
@@ -13,7 +14,13 @@ MEvent::MEvent():
 }
 const HANDLE &MEvent::get(){return evt;}
 
-int MEvent::SetEvent() {std::lock_guard<std::mutex> lck(mtx);::SetEvent(evt);return (state = 1);}
+int MEvent::SetEvent()
+{
+    std::lock_guard<std::mutex> lck(mtx);
+    timeStampEvt = clock64();
+    ::SetEvent(evt);
+    return (state = 1);
+}
 
 int MEvent::ResetEvent(){std::lock_guard<std::mutex> lck(mtx);::ResetEvent(evt);return (state = 0);}
 

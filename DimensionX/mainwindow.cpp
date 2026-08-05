@@ -599,6 +599,7 @@ MainWindow::MainWindow(QWidget *parent)
                     auto &Evt = Machine::Ins()->threadCamera[idx].evt;
                     if(!Evt.State()){
                         Evt.setCommand("Display");
+                        Evt.setIndex(-1);
                         Evt.SetEvent();
                     }
                 }
