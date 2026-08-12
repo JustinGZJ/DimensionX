@@ -30,6 +30,13 @@ public:
         double confidence = 0.0;
         double LED_Bias = 0.0;// LED 偏心距离
         double LED_LeakArea = 0.0; //LED 漏光面积
+        bool LED_InnerRingFound = false;
+        bool LED_CoreFound = false;
+        cv::Point2d LED_InnerRingCenter = cv::Point2d(-1.0, -1.0);
+        cv::Point2d LED_CoreCenter = cv::Point2d(-1.0, -1.0);
+        double LED_InnerRingRadius = 0.0;
+        double LED_CoreRadius = 0.0;
+        std::vector<std::vector<cv::Point>> LED_LeakContours;
         double OverLapRatio = 0.0;
         cv::Rect rect;
         cv::Scalar Color;

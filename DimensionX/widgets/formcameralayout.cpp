@@ -150,6 +150,49 @@ static void drawShiftedContours(cv::Mat &image, const std::vector<std::vector<cv
     cv::drawContours(image, shifted, -1, color, thickness);
 }
 
+static void drawLedCoreMeasurement(cv::Mat &image, const WrapMat::Info &info,
+                                   double biasUpper, double leakUpper)
+{
+    if(!info.LED_InnerRingFound){
+        return;
+    }
+
+    const bool coreMissing = !info.LED_CoreFound;
+    const bool biasNG = info.LED_CoreFound && info.LED_Bias > biasUpper;
+    const bool leakNG = info.LED_LeakArea > 0.0 && info.LED_LeakArea >= leakUpper;
+    const cv::Scalar stateColor = (coreMissing || biasNG || leakNG)
+                                      ? cv::Scalar(0, 0, 255)
+                                      : cv::Scalar(0, 220, 0);
+    const cv::Point ringCenter(cvRound(info.LED_InnerRingCenter.x),
+                               cvRound(info.LED_InnerRingCenter.y));
+
+    cv::circle(image, ringCenter, cvRound(info.LED_InnerRingRadius),
+               cv::Scalar(0, 0, 0), 6, cv::LINE_AA);
+    cv::circle(image, ringCenter, cvRound(info.LED_InnerRingRadius),
+               cv::Scalar(255, 255, 0), 2, cv::LINE_AA);
+    cv::drawMarker(image, ringCenter, cv::Scalar(0, 0, 0), cv::MARKER_CROSS, 18, 6, cv::LINE_AA);
+    cv::drawMarker(image, ringCenter, cv::Scalar(0, 255, 255), cv::MARKER_CROSS, 18, 2, cv::LINE_AA);
+
+    if(info.LED_CoreFound){
+        const cv::Point coreCenter(cvRound(info.LED_CoreCenter.x), cvRound(info.LED_CoreCenter.y));
+        cv::circle(image, coreCenter, (std::max)(2, cvRound(info.LED_CoreRadius)),
+                   cv::Scalar(0, 0, 0), 6, cv::LINE_AA);
+        cv::circle(image, coreCenter, (std::max)(2, cvRound(info.LED_CoreRadius)),
+                   cv::Scalar(255, 0, 255), 2, cv::LINE_AA);
+        cv::drawMarker(image, coreCenter, cv::Scalar(0, 0, 0), cv::MARKER_CROSS, 14, 6, cv::LINE_AA);
+        cv::drawMarker(image, coreCenter, stateColor, cv::MARKER_CROSS, 14, 2, cv::LINE_AA);
+        cv::arrowedLine(image, coreCenter, ringCenter, cv::Scalar(0, 0, 0),
+                        6, cv::LINE_AA, 0, 0.25);
+        cv::arrowedLine(image, coreCenter, ringCenter, stateColor,
+                        2, cv::LINE_AA, 0, 0.25);
+    }
+
+    if(!info.LED_LeakContours.empty()){
+        drawShiftedContours(image, info.LED_LeakContours, cv::Point(),
+                            leakNG ? cv::Scalar(0, 0, 255) : cv::Scalar(0, 165, 255), 2);
+    }
+}
+
 static void drawBatchLeakOverlay(const cv::Mat &source, cv::Mat &marked,
                                  const WrapMat::Info &info, double leakUpper)
 {
@@ -350,7 +393,12 @@ static void drawBatchResult(WrapMat &wMat)
 
     for(auto &info : wMat.Infos){
         cv::Scalar color = colorFromResult(info.ColorStr);
-        drawBatchLeakOverlay(source, marked, info, leakUpper);
+        if(info.LED_InnerRingFound){
+            drawLedCoreMeasurement(marked, info, biasUpper, leakUpper);
+        }
+        else{
+            drawBatchLeakOverlay(source, marked, info, leakUpper);
+        }
         drawOutlinedRect(marked, info.rect, color, 3);
 
         std::string text = info.Classes + ":" + fixedPrecision(info.confidence);
@@ -366,6 +414,13 @@ static void drawBatchResult(WrapMat &wMat)
             drawOutlinedRect(marked, info.rect, color, 5);
             drawOutlinedText(marked, ("Bias:" + fixedPrecision(info.LED_Bias) + "/Limit:" + fixedPrecision(biasUpper)),
                              cv::Point(info.rect.x, textY(info.rect.y + 78, 78)),
+                             0.6, color, 2);
+        }
+        if(info.LED_InnerRingFound){
+            drawOutlinedText(marked,
+                             ("RingR:" + fixedPrecision(info.LED_InnerRingRadius)
+                              + "/CoreR:" + fixedPrecision(info.LED_CoreRadius)),
+                             cv::Point(info.rect.x, textY(info.rect.y + 98, 98)),
                              0.6, color, 2);
         }
         if(isLeakInfo(info)){
@@ -492,6 +547,7 @@ FormCameraLayout::FormCameraLayout(QWidget *parent)
 
             try{
                 auto startTick = clock64();
+                auto windowLock = label[CurrentWindowIndex]->lockWindow();
                 CvAlgrothim::Ins()->runCheckForBatch(wMat, label[CurrentWindowIndex]->GetHandle());
                 wMat.costTime = clock64() - startTick;
                 drawBatchResult(wMat);

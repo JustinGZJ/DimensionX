@@ -17,6 +17,7 @@ SOURCES += \
     camera.cpp \
     comboboxdelegate.cpp \
     cvalgrothim.cpp \
+    ledcoreinspection.cpp \
     dialogdxffileparameter.cpp \
     dialogvalidpassword.cpp \
     dimxmachine.cpp \
@@ -58,6 +59,7 @@ HEADERS += \
     camera.h \
     comboboxdelegate.h \
     cvalgrothim.h \
+    ledcoreinspection.h \
     dialogdxffileparameter.h \
     dialogvalidpassword.h \
     dimxmachine.h \

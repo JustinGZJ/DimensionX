@@ -15,7 +15,40 @@
 #include "dialogdxffileparameter.h"
 #include "threadsaveimage.h"
 #include "dialogvalidpassword.h"
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QTextStream>
+#include <QStringConverter>
+#include <cstdint>
+#include <cstring>
 const QString Pwd = "778899";
+
+namespace {
+constexpr int LogRetentionDays = 7;
+
+void removeExpiredLogFiles()
+{
+    const QString logsRoot = QDir(QCoreApplication::applicationDirPath()).filePath("logs");
+    if(!QDir(logsRoot).exists()){
+        return;
+    }
+
+    const QDateTime expirationTime = QDateTime::currentDateTime().addDays(-LogRetentionDays);
+    QDirIterator logFileIterator(logsRoot, QDir::Files | QDir::NoSymLinks,
+                                 QDirIterator::Subdirectories);
+    while(logFileIterator.hasNext()){
+        logFileIterator.next();
+        const QFileInfo logFileInfo = logFileIterator.fileInfo();
+        if(logFileInfo.lastModified() < expirationTime){
+            QFile::remove(logFileInfo.absoluteFilePath());
+        }
+    }
+}
+}
 
 /*
 bug 去掉
@@ -184,6 +217,7 @@ MainWindow::MainWindow(QWidget *parent)
 {
     ui->setupUi(this);
     pMainWin = this;
+    removeExpiredLogFiles();
     //init tool bar
     //the fill by myself
 
@@ -237,8 +271,8 @@ MainWindow::MainWindow(QWidget *parent)
         timerUpdateResult.setInterval(15);
         //其实这里也是一个bug，因为跨线程了，导致最后一个可能无法完成检测和复检
         connect(&timerUpdateResult, &QTimer::timeout, [=](){
-            while(!CvAlgrothim::Ins()->lst_Result.empty()){
-                auto & wMat = CvAlgrothim::Ins()->lst_Result.front();
+            WrapMat wMat;
+            while(CvAlgrothim::Ins()->tryTakeResult(wMat)){
                 auto CamIdx = wMat.CameraIndex;
                 CHECK_MAPIDX(CamIdx);
                 try{
@@ -250,9 +284,13 @@ MainWindow::MainWindow(QWidget *parent)
 
                     //a
 
+                    auto &sortedItems = dxflayout->formDxfFile->getCanvas(CamIdx)->SortedItem;
+                    const bool hasMappedItem = wMat.SnapIndex >= 0
+                                               && wMat.SnapIndex < static_cast<int>(sortedItems.size());
+
                     if(!HAS_MASK(wMat.Result, WrapMat::RESULT::RECHECK)){
-                            if((wMat.SnapIndex >= 0) && (wMat.SnapIndex < BUFFER_MAX)){
-                                    auto item = dxflayout->formDxfFile->getCanvas(CamIdx)->SortedItem.at(wMat.SnapIndex);
+                            if(hasMappedItem){
+                                    auto item = sortedItems.at(wMat.SnapIndex);
                                     auto cct = item->data(USERINFO_CCT).toInt();
                                     auto sigma = item->data(USERINFO_CCT_OFFSET).toInt();
                                     double cctResult = 0;
@@ -293,8 +331,8 @@ MainWindow::MainWindow(QWidget *parent)
                     }
                     else if(HAS_MASK(wMat.Result, WrapMat::RESULT::RECHECK)){
                         //进行复检
-                        if((wMat.SnapIndex >= 0) && (wMat.SnapIndex < BUFFER_MAX)){
-                            auto item = dxflayout->formDxfFile->getCanvas(CamIdx)->SortedItem.at(wMat.SnapIndex);
+                        if(hasMappedItem){
+                            auto item = sortedItems.at(wMat.SnapIndex);
                             float x = item->data(USERINFO_POINTXOFFSET).toFloat();
                             float y = item->data(USERINFO_POINTYOFFSET).toFloat();
                             if(wMat.isRecheckImage){
@@ -321,15 +359,14 @@ MainWindow::MainWindow(QWidget *parent)
                             saveImage.addMat(wMat);
                         }
                     }
-                    dxflayout->formDxfFile->setItemResult(wMat.SnapIndex,result,wMat.CameraIndex, wMat.ResultStr);
+                    if(hasMappedItem){
+                        dxflayout->formDxfFile->setItemResult(wMat.SnapIndex,result,wMat.CameraIndex, wMat.ResultStr);
+                    }
                     //结果
                 }catch(std::exception & e)
                 {
 
                 }
-
-                std::lock_guard<std::mutex> lck(CvAlgrothim::Ins()->mtx_Result);
-                CvAlgrothim::Ins()->lst_Result.pop_front();
             }
         });
         timerUpdateResult.start();
@@ -397,8 +434,9 @@ MainWindow::MainWindow(QWidget *parent)
         if(!settingLayout->isConnectedPLC()){
             return;
         }
-        float width = dxflayout->formDxfFile->getOuter(mapIdx).width();
-        float height = dxflayout->formDxfFile->getOuter(mapIdx).height();
+        const QRectF pathOuter = dxflayout->formDxfFile->getOuter(mapIdx);
+        float width = pathOuter.width();
+        float height = pathOuter.height();
         short count = path.size();
         int rows = 0;
         int cols = 0;
@@ -410,26 +448,149 @@ MainWindow::MainWindow(QWidget *parent)
             InfoAdd = PLCCH2INFOADD;
         }
 
+        const int channelNumber = mapIdx + 1;
+        const QString logsRoot = QDir(QCoreApplication::applicationDirPath()).filePath("logs");
+        const QString logDirectory = QDir(logsRoot).filePath("plc");
+        const bool logDirectoryReady = QDir().mkpath(logDirectory);
+        removeExpiredLogFiles();
+
+        const QDateTime uploadTime = QDateTime::currentDateTime();
+        const QString detailLogPath = QDir(logDirectory).absoluteFilePath(
+            "path_write_" + uploadTime.toString("yyyyMMdd") + ".log");
+        QFile detailLogFile(detailLogPath);
+        const bool detailLogOpened = logDirectoryReady
+                                     && detailLogFile.open(QIODevice::WriteOnly
+                                                           | QIODevice::Append
+                                                           | QIODevice::Text);
+        QTextStream detailLogStream(&detailLogFile);
+        detailLogStream.setEncoding(QStringConverter::Utf8);
+
+        auto showPathWriteStatus = [](const QString &status){
+            qInfo().noquote() << status;
+            FormHistory::Ins()->addInfo(status);
+        };
+
+        if(detailLogOpened){
+            detailLogStream
+                << QString("[%1] [PathWrite] BEGIN CH=%2 Base=D%3 Points=%4 Words=%5\n")
+                       .arg(uploadTime.toString("yyyy-MM-dd HH:mm:ss.zzz"))
+                       .arg(channelNumber)
+                       .arg(DataAdd)
+                       .arg(path.size())
+                       .arg(path.size() * 4);
+        }else{
+            showPathWriteStatus(
+                QString("[PathWrite] CH=%1 DetailLogOpenFailed=%2")
+                    .arg(channelNumber)
+                    .arg(QDir::toNativeSeparators(detailLogPath)));
+        }
+
+        const float compensateX = static_cast<float>(GetSettingD(KEY_ALIGN_AXIS_X(mapIdx)));
+        const float compensateY = static_cast<float>(GetSettingD(KEY_ALIGN_AXIS_Y(mapIdx)));
+        double baseOffsetX = 0.0;
+        double baseOffsetY = 0.0;
+        switch(GetPrjI(KEY_ALIGN_CORNER(mapIdx))){
+        case 0:
+            baseOffsetX = pathOuter.topLeft().x();
+            baseOffsetY = -pathOuter.topLeft().y();
+            break;
+        case 1:
+            baseOffsetX = pathOuter.topRight().x();
+            baseOffsetY = -pathOuter.topRight().y();
+            break;
+        case 2:
+            baseOffsetX = pathOuter.bottomLeft().x();
+            baseOffsetY = -pathOuter.bottomLeft().y();
+            break;
+        case 3:
+            baseOffsetX = pathOuter.bottomRight().x();
+            baseOffsetY = -pathOuter.bottomRight().y();
+            break;
+        default:
+            break;
+        }
         std::vector<unsigned short> Datas;
         int LenToSend = 0;
         int reDataAdd = DataAdd;
+        int pointNumber = 0;
+        int batchFirstPoint = 1;
+        int batchCount = 0;
+
+        auto appendFloatWords = [&Datas](float value){
+            std::uint32_t bits = 0;
+            static_assert(sizeof(bits) == sizeof(value));
+            std::memcpy(&bits, &value, sizeof(bits));
+            Datas.push_back(static_cast<unsigned short>(bits & 0xFFFFu));
+            Datas.push_back(static_cast<unsigned short>((bits >> 16) & 0xFFFFu));
+        };
+
+        auto sendPathBatch = [&](){
+            if(Datas.empty()){
+                return;
+            }
+
+            const int batchAddress = reDataAdd;
+            const int batchWords = static_cast<int>(Datas.size());
+            if(detailLogOpened){
+                detailLogStream.flush();
+            }
+            settingLayout->sendPLCData(Datas, batchAddress);
+            ++batchCount;
+
+            const QString batchStatus =
+                QString("[PathWrite] CH=%1 State=Queued Address=D%2-D%3 Points=%4-%5 Words=%6")
+                    .arg(channelNumber)
+                    .arg(batchAddress)
+                    .arg(batchAddress + batchWords - 1)
+                    .arg(batchFirstPoint)
+                    .arg(pointNumber)
+                    .arg(batchWords);
+            showPathWriteStatus(batchStatus);
+            if(detailLogOpened){
+                detailLogStream << batchStatus << '\n';
+            }
+
+            reDataAdd += batchWords;
+            LenToSend = 0;
+            Datas.clear();
+            batchFirstPoint = pointNumber + 1;
+        };
+
         for(auto & p : path)    {
             //算法重新计算就可以了
-            float px = (float)p->data(USERINFO_POINTXOFFSET).toDouble();// - GetPrjD(KEY_ALIGN_AXIS_X(mapIdx));
-            float py = (float)p->data(USERINFO_POINTYOFFSET).toDouble();// - GetPrjD(KEY_ALIGN_AXIS_Y(mapIdx));
-            int Value = *(int*)&px;
-            Datas.push_back((unsigned short)(Value >> 0) & 0xFFFF);
-            Datas.push_back((unsigned short)(Value >> 16) & 0xFFFF);
-            Value = *(int*)&py;
-            Datas.push_back((unsigned short)(Value >> 0) & 0xFFFF);
-            Datas.push_back((unsigned short)(Value >> 16) & 0xFFFF);
+            ++pointNumber;
+            const float rawX = static_cast<float>(p->data(USERINFO_POINTX).toDouble());
+            const float rawY = static_cast<float>(p->data(USERINFO_POINTY).toDouble());
+            const float px = static_cast<float>(p->data(USERINFO_POINTXOFFSET).toDouble());
+            const float py = static_cast<float>(p->data(USERINFO_POINTYOFFSET).toDouble());
+            const int pointAddress = DataAdd + (pointNumber - 1) * 4;
+
+            appendFloatWords(px);
+            appendFloatWords(py);
             LenToSend += 4;
+
+            if(detailLogOpened){
+                detailLogStream
+                    << QString::fromUtf16(u"[%1] [PathWrite] CH=%2 Point=%3 Address=D%4-D%5 "
+                                          "X: \u539f\u59cbDXF\u5750\u6807(%6) + \u5bf9\u9f50\u8865\u507f(%7) - \u57fa\u51c6\u504f\u79fb(%8) = \u6700\u7ec8\u53d1\u9001\u5750\u6807(%9); "
+                                          "Y: \u539f\u59cbDXF\u5750\u6807(%10) + \u5bf9\u9f50\u8865\u507f(%11) - \u57fa\u51c6\u504f\u79fb(%12) = \u6700\u7ec8\u53d1\u9001\u5750\u6807(%13)\n")
+                           .arg(uploadTime.toString("yyyy-MM-dd HH:mm:ss.zzz"))
+                           .arg(channelNumber)
+                           .arg(pointNumber)
+                           .arg(pointAddress)
+                           .arg(pointAddress + 3)
+                           .arg(rawX, 0, 'f', 6)
+                           .arg(compensateX, 0, 'f', 6)
+                           .arg(baseOffsetX, 0, 'f', 6)
+                           .arg(px, 0, 'f', 6)
+                           .arg(rawY, 0, 'f', 6)
+                           .arg(compensateY, 0, 'f', 6)
+                           .arg(baseOffsetY, 0, 'f', 6)
+                           .arg(py, 0, 'f', 6);
+            }
             //报文不可过长
             if(LenToSend >= 300){
-                settingLayout->sendPLCData(Datas,reDataAdd);
-                reDataAdd += LenToSend;
-                LenToSend = 0;
-                Datas.clear();
+                sendPathBatch();
             }
             if(0==cols){
                 cols = p->data(USERINFO_COLS).toInt();
@@ -439,15 +600,26 @@ MainWindow::MainWindow(QWidget *parent)
             }
         }
 
-        if(Datas.empty())
-        {
-            Datas.resize(2);
-            settingLayout->sendPLCData(Datas,DataAdd,PLC_READ);
-        }
-        else
-        {
-            settingLayout->sendPLCData(Datas,reDataAdd);
-            settingLayout->sendPLCData(Datas,DataAdd,PLC_READ);
+        sendPathBatch();
+
+        std::vector<unsigned short> readData(2);
+        settingLayout->sendPLCData(readData,DataAdd,PLC_READ);
+
+        const QString allQueuedStatus =
+            QString("[PathWrite] CH=%1 State=AllQueued Base=D%2 Points=%3 Words=%4 Batches=%5 DetailLog=%6")
+                .arg(channelNumber)
+                .arg(DataAdd)
+                .arg(pointNumber)
+                .arg(pointNumber * 4)
+                .arg(batchCount)
+                .arg(QDir::toNativeSeparators(detailLogPath));
+        showPathWriteStatus(allQueuedStatus);
+        if(detailLogOpened){
+            detailLogStream << allQueuedStatus << '\n'
+                            << QString("[%1] [PathWrite] END CH=%2\n")
+                                   .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz"))
+                                   .arg(channelNumber);
+            detailLogStream.flush();
         }
 
         Datas.clear();

@@ -2,6 +2,7 @@
 #include "machine.h"
 #include "cvalgrothim.h"
 #include "formhistory.h"
+#include "ledcoreinspection.h"
 #include "Windows.h"
 #include <QDateTime>
 #include <QDir>
@@ -310,6 +311,14 @@ void AppendDetectionLog(const WrapMat &wrapMat,
             << " cct=" << QString::number(info.CCT, 'f', 2)
             << " led_bias=" << QString::number(info.LED_Bias, 'f', 2)
             << " led_leak_area=" << QString::number(info.LED_LeakArea, 'f', 2)
+            << " inner_ring_found=" << (info.LED_InnerRingFound ? 1 : 0)
+            << " core_found=" << (info.LED_CoreFound ? 1 : 0)
+            << " ring_center=(" << QString::number(info.LED_InnerRingCenter.x, 'f', 2)
+            << "," << QString::number(info.LED_InnerRingCenter.y, 'f', 2) << ")"
+            << " core_center=(" << QString::number(info.LED_CoreCenter.x, 'f', 2)
+            << "," << QString::number(info.LED_CoreCenter.y, 'f', 2) << ")"
+            << " ring_radius=" << QString::number(info.LED_InnerRingRadius, 'f', 2)
+            << " core_radius=" << QString::number(info.LED_CoreRadius, 'f', 2)
             << " overlap=" << QString::number(info.OverLapRatio, 'f', 3)
             << " rect={" << RectText(info.rect) << "}"
             << "\n";
@@ -1091,6 +1100,17 @@ static void StoreResultInfo(WrapMat & wMat, int mapIdx)
     }
 }
 
+bool CvAlgrothim::tryTakeResult(WrapMat &wrapMat)
+{
+    std::lock_guard<std::mutex> lck(mtx_Result);
+    if(lst_Result.empty()){
+        return false;
+    }
+    wrapMat = std::move(lst_Result.front());
+    lst_Result.pop_front();
+    return true;
+}
+
 void CheckDecideResult(WrapMat & wMat,int mapIdx){
     //记录结果,只有Check才需要记录 Display只是显示，不需要记录
     //防止溢出
@@ -1168,9 +1188,11 @@ void CvAlgrothim::_run(){
 
                     hasBuffer[mapIdx] = true;
                     auto StartTick = clock64();
-                    DispImage(wMat,wMat.WinHandle().at(wMat.CameraIndex));
+                    HALLabel *window = wMat.WinHandle().at(wMat.CameraIndex);
+                    auto windowLock = window->lockWindow();
+                    DispImage(wMat, window);
 
-                    runCheck(wMat, wMat.WinHandle().at(wMat.CameraIndex)->GetHandle());
+                    runCheck(wMat, window->GetHandle());
 
 
                     // QString Info = "find " + QString::number(wMat.Infos.size()) ;//+ " part " + QString::number(isCheckPart);
@@ -1179,12 +1201,12 @@ void CvAlgrothim::_run(){
                     wMat.costTime = clock64()-StartTick;
 
                     if("Display" == wMat.SnapDestination){
-                        DispResult(wMat,wMat.WinHandle().at(wMat.CameraIndex), false);
+                        DispResult(wMat, window, false);
                         StoreResultInfo(wMat, mapIdx);
                     }
                     else
                     {
-                        DispResult(wMat,wMat.WinHandle().at(wMat.CameraIndex), true);
+                        DispResult(wMat, window, true);
                         CheckDecideResult(wMat, mapIdx);
                     }
 
@@ -1240,19 +1262,21 @@ void CvAlgrothim::run(){
                 CHECK_INDEX(mapIdx);
                 hasBuffer[mapIdx] = true;
                 auto StartTick = clock64();
-                runCheck(wMat, wMat.WinHandle().at(wMat.CameraIndex)->GetHandle());
-                DispImage(wMat,wMat.WinHandle().at(wMat.CameraIndex));
+                HALLabel *window = wMat.WinHandle().at(wMat.CameraIndex);
+                auto windowLock = window->lockWindow();
+                runCheck(wMat, window->GetHandle());
+                DispImage(wMat, window);
                 wMat.costTime = clock64()-StartTick;
                 if("Display" == wMat.SnapDestination){
-                    DispResult(wMat,wMat.WinHandle().at(wMat.CameraIndex), false);
+                    DispResult(wMat, window, false);
                     StoreResultInfo(wMat, mapIdx);
                 }
                 else
                 {
-                    DispResult(wMat,wMat.WinHandle().at(wMat.CameraIndex), true);
+                    DispResult(wMat, window, true);
                     CheckDecideResult(wMat, mapIdx);
                 }
-                wMat.WinHandle().at(wMat.CameraIndex)->FlushBuffer();
+                window->FlushBuffer();
 
             }catch(std::exception & error){
                 qDebug() << error.what();
@@ -1366,6 +1390,68 @@ void gen_arrow_contour_xld (HObject *ho_Arrow, HTuple hv_Row1, HTuple hv_Column1
     return;
 }
 
+static void DisplayLedCoreMeasurement(const LedCoreInspection::Result &measurement,
+                                      HalconCpp::HTuple windowHandle,
+                                      bool isNG)
+{
+    using namespace HalconCpp;
+    try{
+        HObject ring;
+        HObject ringCenter;
+        HObject core;
+        HObject coreCenter;
+        HObject arrow;
+
+        SetDraw(windowHandle, "margin");
+        SetColor(windowHandle, "cyan");
+        GenCircle(&ring, measurement.ringCenter.y, measurement.ringCenter.x,
+                  measurement.ringRadius);
+        DispObj(ring, windowHandle);
+
+        SetColor(windowHandle, "yellow");
+        GenCrossContourXld(&ringCenter, measurement.ringCenter.y, measurement.ringCenter.x,
+                           18, 0.785398);
+        DispObj(ringCenter, windowHandle);
+
+        if(measurement.coreFound){
+            SetColor(windowHandle, "magenta");
+            GenCircle(&core, measurement.coreCenter.y, measurement.coreCenter.x,
+                      (std::max)(2.0, measurement.coreRadius));
+            DispObj(core, windowHandle);
+
+            SetColor(windowHandle, isNG ? "red" : "green");
+            GenCrossContourXld(&coreCenter, measurement.coreCenter.y, measurement.coreCenter.x,
+                               12, 0.785398);
+            DispObj(coreCenter, windowHandle);
+            gen_arrow_contour_xld(&arrow,
+                                  measurement.coreCenter.y, measurement.coreCenter.x,
+                                  measurement.ringCenter.y, measurement.ringCenter.x,
+                                  6, 6);
+            DispObj(arrow, windowHandle);
+        }
+
+        SetColor(windowHandle, isNG ? "red" : "orange");
+        for(const auto &contour : measurement.leakContours){
+            if(contour.size() < 2){
+                continue;
+            }
+            HTuple rows;
+            HTuple columns;
+            for(const cv::Point &point : contour){
+                rows = rows.TupleConcat(point.y);
+                columns = columns.TupleConcat(point.x);
+            }
+            HObject leakContour;
+            GenContourPolygonXld(&leakContour, rows, columns);
+            DispObj(leakContour, windowHandle);
+        }
+        SetDraw(windowHandle, "fill");
+    }
+    catch(HalconCpp::HException &error){
+        (void)error;
+    }
+}
+
 std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
 {
     std::string ErrorInfo = "OK";
@@ -1440,6 +1526,13 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
     for(auto & info: wMat.Infos){
         info.LED_Bias = 0.0;
         info.LED_LeakArea = 0.0;
+        info.LED_InnerRingFound = false;
+        info.LED_CoreFound = false;
+        info.LED_InnerRingCenter = cv::Point2d(-1.0, -1.0);
+        info.LED_CoreCenter = cv::Point2d(-1.0, -1.0);
+        info.LED_InnerRingRadius = 0.0;
+        info.LED_CoreRadius = 0.0;
+        info.LED_LeakContours.clear();
         bool isToLabel = false;  // 标记是否已经标注过错误（避免重复标注）
         
         // 计算检测框的边界坐标
@@ -1476,6 +1569,62 @@ std::string CvAlgrothim::CheckLeak(WrapMat & wMat,CheckLeakPara &checkLeakPara)
             hv_EllipseRadius1 = ((std::max)(fittedEllipse.size.width, fittedEllipse.size.height)) * 0.5;
             hv_EllipseRadius2 = ((std::min)(fittedEllipse.size.width, fittedEllipse.size.height)) * 0.5;
             hv_EllipsePhi = fittedEllipse.angle * CV_PI / 180.0;
+        }
+
+        // 优先以灯芯外围的物理内圈作为偏芯和漏光基准。找不到可靠内圈时，
+        // 保留下面的旧透镜算法作为兼容回退，避免影响既有产品参数。
+        LedCoreInspection::Parameters coreParameters;
+        coreParameters.brightnessFloor = (std::clamp)(checkLeakPara.CircleThreshold, 0.0, 255.0);
+        coreParameters.referenceCenter = cv::Point2d(fittedCenterX, fittedCenterY);
+        LedCoreInspection::Result coreMeasurement;
+        if(LedCoreInspection::Inspect(wMat.Image, info.rect, coreMeasurement, coreParameters)){
+            info.LED_InnerRingFound = coreMeasurement.ringFound;
+            info.LED_CoreFound = coreMeasurement.coreFound;
+            info.LED_InnerRingCenter = coreMeasurement.ringCenter;
+            info.LED_CoreCenter = coreMeasurement.coreCenter;
+            info.LED_InnerRingRadius = coreMeasurement.ringRadius;
+            info.LED_CoreRadius = coreMeasurement.coreRadius;
+
+            if(!coreMeasurement.coreFound){
+                info.Classes = tr("No LED").toStdString();
+                info.ColorStr = "red";
+                wMat.ColorStr = "red";
+                wMat.Result |= (int)WrapMat::RESULT::NG;
+                DisplayLedCoreMeasurement(coreMeasurement, hv_WindowHandle, true);
+                continue;
+            }
+
+            if(checkLeakPara.EnableBiasCheck){
+                info.LED_Bias = coreMeasurement.biasDistance;
+            }
+            if(checkLeakPara.EnableLeakCheck){
+                info.LED_LeakArea = coreMeasurement.leakArea;
+                info.LED_LeakContours = coreMeasurement.leakContours;
+            }
+
+            const bool biasNG = checkLeakPara.EnableBiasCheck
+                                && coreMeasurement.biasDistance > checkLeakPara.DistanceThreshold;
+            const bool leakNG = checkLeakPara.EnableLeakCheck
+                                && coreMeasurement.leakArea > 0.0
+                                && coreMeasurement.leakArea >= checkLeakPara.LeakAreaThreshold;
+            const bool measurementNG = biasNG || leakNG;
+
+            if(measurementNG){
+                QStringList defects;
+                if(biasNG){
+                    defects << (tr("LED Bias ") + QString::number(coreMeasurement.biasDistance, 'f', 2));
+                }
+                if(leakNG){
+                    defects << (tr("Leak ") + QString::number(coreMeasurement.leakArea, 'f', 0));
+                }
+                info.Classes = defects.join("; ").toStdString();
+                info.ColorStr = "red";
+                wMat.ColorStr = "red";
+                wMat.Result |= (int)WrapMat::RESULT::NG;
+            }
+
+            DisplayLedCoreMeasurement(coreMeasurement, hv_WindowHandle, measurementNG);
+            continue;
         }
 
         // 异常处理：捕获Halcon算法可能抛出的异常

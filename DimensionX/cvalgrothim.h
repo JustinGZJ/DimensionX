@@ -52,6 +52,7 @@ public:
     std::vector<std::string> getDetectionClasses();
     std::vector<std::string> getSegmetionClasses();
     bool isBufferEmpty(int mapIdx);
+    bool tryTakeResult(WrapMat &wrapMat);
 
 
     std::mutex mtx_Result;

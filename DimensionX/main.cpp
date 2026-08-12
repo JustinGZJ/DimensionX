@@ -186,10 +186,13 @@ LONG ApplicationCrashHandler(EXCEPTION_POINTERS *pException){//程式异常捕�
         dumpInfo.ClientPointers = FALSE;
         //写入Dump文件内容
         MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), hDumpFile, MiniDumpNormal, &dumpInfo, NULL, NULL);
+        CloseHandle(hDumpFile);
     }
     //这里弹出一个错误对话框并退出程序
     EXCEPTION_RECORD* record = pException->ExceptionRecord;
-    QString errCode(QString::number(record->ExceptionCode,16)),errAdr(QString::number((UINT)((UINT_PTR)record->ExceptionAddress),16));;
+    const quintptr exceptionAddress = reinterpret_cast<quintptr>(record->ExceptionAddress);
+    QString errCode(QString::number(record->ExceptionCode,16));
+    QString errAdr(QString::number(exceptionAddress,16));
     QString errstr;
     GetExceptionDescription(record->ExceptionCode,errstr);
     if(record->NumberParameters>0){

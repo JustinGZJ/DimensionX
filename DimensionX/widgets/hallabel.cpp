@@ -126,7 +126,7 @@ bool HALLabel::dispObject(const HalconCpp::HObject & hv_ImageDisp, bool isDetach
     using namespace HalconCpp;
     using namespace cv;
 
-    std::lock_guard<std::mutex> lck(mtx);
+    std::lock_guard<std::recursive_mutex> lck(mtx);
 #if 0
     'image'
             'region'
@@ -230,6 +230,7 @@ void HALLabel::toHObject(HalconCpp::HObject & OutputArray)
 
 
 void HALLabel::FlushBuffer(){
+    std::lock_guard<std::recursive_mutex> lck(mtx);
     try {
         HalconCpp::FlushBuffer(m_hHalconID);
     } catch (HalconCpp::HException e) {

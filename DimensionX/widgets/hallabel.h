@@ -6,6 +6,7 @@
 #include <QWheelEvent>
 #include <QToolBar>
 #include <HalconCpp.h>
+#include <mutex>
 
 
 #define USE_OPENCV_DISP
@@ -69,6 +70,7 @@ public:
 
     void SetWindowParam(std::string para ="background_color" , std::string value = "black");
     HalconCpp::HTuple & GetHandle(){return m_hHalconID;}
+    std::unique_lock<std::recursive_mutex> lockWindow(){return std::unique_lock<std::recursive_mutex>(mtx);}
 
 signals:
     void activatedWindowIndex(int);
@@ -103,7 +105,7 @@ public:
 
     QLabel *m_label = nullptr;   ///for display the postion of mouse when moved on the image
     const int WindowBoarder = 0;
-    std::mutex mtx;
+    std::recursive_mutex mtx;
 
 };
 
