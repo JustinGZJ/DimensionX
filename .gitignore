@@ -50,3 +50,10 @@ Makefile*
 # 其他
 .DS_Store
 Thumbs.db
+
+# 本地数据与测试文件
+.workbuddy/
+Conf/
+DL/
+NoLED/
+test_images_520_ng/
