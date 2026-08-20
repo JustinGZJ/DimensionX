@@ -29,11 +29,13 @@ FormHistory::~FormHistory()
 void FormHistory::addInfo(QString Error){
     QString timestamp = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
     QString entry = "["+timestamp + "] " + Error;
+    std::lock_guard<std::mutex> lock(mtx);
     HistoryError << entry;
 }
 
 void FormHistory::showHistory()
 {
+    std::lock_guard<std::mutex> lock(mtx);
     static auto PreLen = 0;
     auto Len = HistoryError.length();
     if(Len != PreLen)
